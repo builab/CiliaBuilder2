@@ -247,6 +247,32 @@ installation, external Python, or upstream cellPACK engine is required.
    `membrane_particles.cif`, and the exact preview placements in `packing.json`.
    Keep the whole folder together; asset references are relative. Packing and
    export both act only on the currently chosen membrane.
+7. **Export for Mol*...** defaults to a self-contained **`.molx` session** for
+   the ordinary [Mol* Viewer](https://molstar.org/viewer/). Drop the `.molx` onto
+   that viewer, or select **Plugin State > Open**. All particle copies, world
+   positions, rotations, sizes and RGB colors are included. The state tree shows
+   each ingredient's copy count, and the camera fits the loaded scene. Each mesh
+   is stored once and reused with native instance transforms, not expanded into
+   millions of duplicated mesh vertices. No repacking or source fetching occurs.
+   Move or share the `.molx` alone; its assets are embedded. Session loading
+   replaces the viewer's current scene. This uses core Mol* 5.13 session
+   transforms; future Mol* versions may change their session format.
+8. The save dialog also offers **Mesoscale Explorer package (`*.zip`)** for
+   [Mol* Mesoscale Explorer](https://molstar.org/me/viewer/). In that viewer use
+   **Open > File(s) > Load** with the whole ZIP. This compact alternative stores
+   a root `manifest.json`, shared ASCII PLY meshes and binary placement arrays.
+   **Do not open this ZIP in the ordinary viewer:** it ignores the manifest and
+   displays only one unpositioned template per ingredient. Use `.molx` there.
+
+Mol* export includes **particles only**, not the smooth membrane guide or other
+CiliaBuilder models. It exports surface meshes, not atom-selectable molecular
+coordinates. Camera, lighting, clipping, visibility and transparency are not
+transferred; configure these in the viewer. Large particle/triangle counts can
+still take time to render despite mesh reuse. Native `.molx` sessions contain
+`state.json`, `assets.json`, and embedded assets; they are **not** renamed
+Mesoscale ZIPs. Existing APR/CPR and pseudo-site CIF exports remain unchanged.
+The optional Mesoscale ZIP follows the viewer's
+[generic manifest format](https://molstar.org/me-docs/fileformat/).
 
 The window keeps controls, progress/errors, and a short linked acknowledgment
 of **cellPACK (Johnson et al., 2015)**. Detailed explanations are in this guide

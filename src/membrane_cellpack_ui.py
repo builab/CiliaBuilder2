@@ -70,6 +70,11 @@ class MembraneCellpackDialog(QDialog):
         self.export_button = QPushButton("Export package...", self)
         self.export_button.clicked.connect(self.export)
         buttons.addWidget(self.export_button)
+        self.molstar_button = QPushButton("Export for Mol*...", self)
+        self.molstar_button.setToolTip("Save all particle copies as a native Mol* Viewer session (.molx). "
+                                      "The optional ZIP format is only for Mesoscale Explorer.")
+        self.molstar_button.clicked.connect(self.export_molstar)
+        buttons.addWidget(self.molstar_button)
         self.cancel_button = QPushButton("Cancel", self)
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self.cancel)
@@ -294,6 +299,7 @@ class MembraneCellpackDialog(QDialog):
         self.target.setEnabled(ready)
         self.run_button.setEnabled(ready)
         self.export_button.setEnabled(ready and bool(self.model._cb_membrane_state.get(PACKING_KEY)))
+        self.molstar_button.setEnabled(self.export_button.isEnabled())
         self.cancel_button.setEnabled(self._running)
         for control in (self.automatic_count, self.seed, self.table, *self.add_buttons):
             control.setEnabled(ready)
@@ -405,6 +411,36 @@ class MembraneCellpackDialog(QDialog):
             folder = Path(tempfile.mkdtemp(prefix="membrane_cellpack_", dir=parent))
             paths = export_packing(self.tool, model, result, folder)
             message = f"Saved membrane-only APR/CPR, meshes and mmCIF to {paths['folder']}"
+            self.status.setText(message)
+            self.tool.session.logger.info(message)
+        except Exception as error:
+            self._failed(error)
+
+    def export_molstar(self):
+        from .membrane_molstar import export_membrane_molstar
+
+        try:
+            if self._running or self.model not in self.tool.session.models.list():
+                return
+            model = self.model
+            result = model._cb_membrane_state.get(PACKING_KEY)
+            if not result:
+                raise ValueError("Pack this membrane before exporting.")
+            path, selected_filter = QFileDialog.getSaveFileName(self, "Export packed particles for Mol*",
+                "membrane_molstar.molx", "Mol* Viewer session (*.molx);;Mesoscale Explorer package (*.zip)")
+            if not path:
+                return
+            if model not in self.tool.session.models.list():
+                raise ValueError("Target membrane was closed. Export cancelled.")
+            if model._cb_membrane_state.get(PACKING_KEY) is not result:
+                raise ValueError("Packing changed while choosing the file. Export again.")
+            if not Path(path).suffix:
+                path += ".zip" if "*.zip" in selected_filter else ".molx"
+                if Path(path).exists():
+                    raise ValueError("That file already exists. Select its full filename to confirm replacement.")
+            saved = export_membrane_molstar(self.tool, model, result, path)
+            destination = "Mol* Viewer (.molx)" if Path(path).suffix.lower() == ".molx" else "Mesoscale Explorer (.zip)"
+            message = f"Saved {saved['particle_count']:,} particles for {destination} to {saved['path']}"
             self.status.setText(message)
             self.tool.session.logger.info(message)
         except Exception as error:

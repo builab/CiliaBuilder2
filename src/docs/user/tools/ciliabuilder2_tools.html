@@ -203,6 +203,26 @@
     Old saved packings retain their exact positions. Choose <b>Pack membrane</b>
     again to replace one with the new stochastic layout.
   </p>
+  <p>
+    <b>Export for Mol*...</b> defaults to a native <b>.molx</b> session for the
+    ordinary <a href="https://molstar.org/viewer/">Mol* Viewer</a>. Drop it onto
+    the viewer or use <b>Plugin State &gt; Open</b>. All particle copies and their
+    positions/rotations are included; copy counts appear in the state tree and
+    the camera fits the loaded scene. Each ingredient's surface mesh is stored
+    once with its native instance transforms and RGB color. No repacking,
+    source files or additional fetching are needed. This is surface geometry,
+    not atom-selectable protein coordinates; the smooth guide and other scene
+    models are excluded. Camera, clipping, visibility, lighting and transparency
+    do not transfer. Large instance/triangle counts still affect rendering time.
+    Loading a session replaces the viewer's scene. The save dialog also offers
+    a compact <b>Mesoscale Explorer package (.zip)</b>, used only at
+    <a href="https://molstar.org/me/viewer/">Mol* Mesoscale Explorer</a> through
+    <b>Open &gt; File(s) &gt; Load</b>. The ordinary viewer ignores that ZIP's
+    placement manifest and shows only the template meshes: use .molx instead.
+    Do not rename the ZIP to .molx. Native sessions use core Mol* 5.13 state
+    transforms; future viewer versions may change their format.
+    Existing package/CIF export is unchanged.
+  </p>
 
   <h4><a name="ift">IFT</a></h4>
   <p>
