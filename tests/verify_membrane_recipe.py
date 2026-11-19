@@ -101,6 +101,31 @@ class RecipeTests(unittest.TestCase):
             self.assertTrue(((abs(np.sum(w*normals, 1)) < 1e-5) & (a >= -1e-6) & (b >= -1e-6)
                              & (a+b <= 1+1e-6) & (np.linalg.norm(normals-normal, axis=1) < 1e-5)).any())
 
+    def test_signed_protein_height_uses_local_normal(self):
+        recipe, templates = self.mixture()
+        entry = recipe[1]
+        baseline = self.pack([entry], templates, limit=1)["groups"][0]
+        for offset in (0., -12.5, 10., 16.25):
+            shifted = self.pack([dict(entry, height_offset=offset)], templates, limit=1)["groups"][0]
+            self.assertEqual(shifted["normals"], baseline["normals"])
+            self.assertEqual(shifted["spins"], baseline["spins"])
+            np.testing.assert_allclose(shifted["positions"], np.asarray(baseline["positions"])
+                                       + offset*np.asarray(baseline["normals"]), atol=1e-9, rtol=0)
+        # Two ingredients can share a PDB mesh but have different signed heights.
+        from src.membrane_recipe import MeshLeaflet
+        leaflet = MeshLeaflet(self.model, self.model._cb_membrane_outer_faces)
+        entries = [dict(entry, height_offset=6.), dict(entry, key="inward", height_offset=-8.)]
+        result = self.pack(entries, templates, limit=24)
+        self.assertEqual(len(result["templates"]), 1)
+        for group, row in zip(result["groups"], entries):
+            self.assertTrue(group["positions"])
+            outer_sites = np.array(group["positions"]) + (10.-row["height_offset"])*np.array(group["normals"])
+            projected, _ = leaflet.project(outer_sites)
+            np.testing.assert_allclose(projected, outer_sites, atol=1e-6, rtol=0)
+        for offset in (float("nan"), float("inf"), -10001):
+            with self.assertRaisesRegex(ValueError, "Height offset"):
+                validate_recipe([dict(entry, height_offset=offset)])
+
     def test_dense_random_curved_surface_and_no_global_rows(self):
         model = buildmembrane_surface(session, "density", (0, 0, 0), (0, 0, 1), 600, 400, 40,
                                      distortion_level=.6, distortion_seed=1, tip_dome_enabled=True)
@@ -209,6 +234,39 @@ class RecipeTests(unittest.TestCase):
             restore_packing(self.model, json.loads(json.dumps(result)))
         self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"], recipe)
 
+    def test_height_is_post_packing_and_reversible_in_place(self):
+        from src.membrane_height import edit_height
+        recipe, templates = self.mixture()
+        baseline = self.pack(recipe, templates)
+        recipe[1]["height_offset"] = 18.
+        result = self.pack(recipe, templates)
+        self.assertEqual(baseline["candidate_count"], result["candidate_count"])
+        key = recipe[1]["key"]
+        for before, after in zip(baseline["groups"], result["groups"]):
+            if after["suffix"] == key:
+                self.assertTrue(after["positions"])
+                self.assertEqual(before["positions"], after["midwall_positions"])
+                self.assertEqual(before["spins"], after["spins"])
+            else:
+                self.assertEqual(before, after)
+        root = restore_packing(self.model, result)
+        drawings = root.child_models()
+        target = next(s for s in drawings if s._cb_ingredient_key == key)
+        other_places = [s.positions for s in drawings if s is not target]
+        self.assertTrue(edit_height(self.tool, self.model, key, -4.5))
+        self.assertFalse(edit_height(self.tool, self.model, key, -4.5))
+        self.assertEqual(root.child_models(), drawings)
+        group = next(g for g in self.model._cb_membrane_state[PACKING_KEY]["groups"] if g["suffix"] == key)
+        np.testing.assert_allclose(group["positions"], np.asarray(group["midwall_positions"])-4.5*np.asarray(group["normals"]))
+        np.testing.assert_allclose(target.positions.array()[:, :, 3], group["positions"], atol=1e-5)
+        self.assertTrue(all(a is b for a, b in zip(other_places, [s.positions for s in drawings if s is not target])))
+        self.assertTrue(edit_height(self.tool, self.model, key, 0.))
+        self.assertEqual(self.model._cb_membrane_state[PACKING_KEY], dict(baseline, guide_triangle_mask=None))
+        self.tool._undo_last_action()
+        self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["groups"][1], group)
+        self.tool._redo_last_action()
+        self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["groups"], baseline["groups"])
+
     def test_dense_mixed_sizes_fill_each_others_gaps_without_bands(self):
         recipe = default_recipe(7)[:1]
         recipe.append(dict(recipe[0], key="small", label="Small lipids", radius=4.2, amount=25.))
@@ -223,6 +281,33 @@ class RecipeTests(unittest.TestCase):
             angles = np.arctan2(points[:, 1], points[:, 0])
             counts, _ = np.histogram(angles, bins=4, range=(-np.pi, np.pi))
             self.assertGreater(counts.min()/counts.sum(), .10)
+
+    def test_legacy_height_and_cached_axis(self):
+        from src.membrane_height import edit_height
+        from src.membrane_protein import cached_z_template
+        from src.orientation import rotation_align_vector_to_vector
+        entry = dict(default_recipe(7)[1], enabled=True, pdb_id="1AFO", axis="X", height_offset=13.)
+        original = self.protein()
+        rotate = rotation_align_vector_to_vector((1, 0, 0), (0, 0, 1))
+        vertices = np.array(original["vertices"]) @ rotate.T
+        template = dict(original, axis="X", vertices=vertices.tolist(),
+                        normals=(np.array(original["normals"]) @ rotate.T).tolist(),
+                        footprint_radius=float(np.linalg.norm(vertices[:, :2], axis=1).max()))
+        templates = {"1afo:X": template}
+        result = self.pack([entry], templates, limit=6)
+        base = result["groups"][0].pop("midwall_positions")
+        # A pre-postprocessing session has final centers and height but no baseline.
+        root = restore_packing(self.model, result)
+        del root.child_models()[0]._cb_ingredient_key
+        self.assertTrue(edit_height(self.tool, self.model, "protein", -7.))
+        group = self.model._cb_membrane_state[PACKING_KEY]["groups"][0]
+        np.testing.assert_allclose(group["positions"], np.asarray(base)-7*np.asarray(group["normals"]))
+        np.testing.assert_allclose(root.child_models()[0].vertices, vertices, atol=1e-5)
+        converted = cached_z_template(templates, "1afo")
+        self.assertEqual(converted["axis"], "Z")
+        np.testing.assert_allclose(converted["vertices"], original["vertices"], atol=1e-9)
+        np.testing.assert_allclose(converted["normals"], original["normals"], atol=1e-9)
+        self.assertEqual(template["axis"], "X")
 
     def test_real_protein_halos_fill_without_mesh_intersections(self):
         from src.membrane_collision import ProteinMesh, surface_distance
@@ -257,6 +342,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_recipe_json_undo_redo_and_offline_membrane_reload(self):
         recipe, templates = self.mixture()
+        recipe[1]["height_offset"] = -8.5
         result = self.pack(recipe, templates)
         apply_result(self.tool, self.model, result)
         records = json.loads(json.dumps(self.tool._generated_membrane_models()))
@@ -269,10 +355,12 @@ class RecipeTests(unittest.TestCase):
             self.tool._restore_generated_membranes(records)
         restored = self.tool._last_membrane_model
         self.assertEqual(restored._cb_membrane_state[PACKING_KEY]["groups"], result["groups"])
+        self.assertEqual(restored._cb_membrane_state[PACKING_KEY]["recipe"], recipe)
 
     def test_export_preserves_multiple_templates_and_random_rotations(self):
         from src.local_apr import open_local_apr_package
         recipe, templates = self.mixture()
+        recipe[1]["height_offset"] = 12.
         result = self.pack(recipe, templates)
         self.model.position = translation((100, 200, 300))*rotation((1, 2, 3), 37)
         with tempfile.TemporaryDirectory() as directory:
@@ -284,6 +372,9 @@ class RecipeTests(unittest.TestCase):
                     continue
                 expected = instance_matrices(group["positions"], group["normals"], group["spins"])
                 exported = ingredients[f"ingredient_{index+1}"]["results"]
+                np.testing.assert_allclose([p for p, r in exported],
+                                           self.model.scene_position.transform_points(np.array(group["positions"])),
+                                           atol=1e-4)
                 np.testing.assert_allclose(np.array([r for p, r in exported])[:, :3, :3],
                                             self.model.scene_position.matrix[:, :3] @ expected[:, :, :3])
             with patch("chimerax.core.fetch.fetch_file", side_effect=AssertionError("Network during CIF open")):
@@ -366,6 +457,12 @@ class RecipeTests(unittest.TestCase):
             for entry in recipe:
                 dialog.add_ingredient(entry["kind"], entry)
             self.assertEqual(dialog.recipe(), recipe)
+            self.assertEqual(dialog.rows[1]["height_offset"].value(), 0.)
+            self.assertNotIn("axis", dialog.rows[1])
+            self.assertNotIn("region", dialog.rows[1])
+            self.assertNotIn("height_offset", dialog.rows[0])
+            dialog.rows[1]["height_offset"].setValue(-6.25)
+            recipe[1]["height_offset"] = -6.25
             self.assertFalse(dialog.run_button.autoDefault())
             dialog.templates = templates
             self.assertTrue(dialog.automatic_count.isChecked())
@@ -380,8 +477,13 @@ class RecipeTests(unittest.TestCase):
                     dialog._advance()
             self.assertIn("SPARSE PREVIEW", dialog.status.text())
             self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"], recipe)
+            with patch("src.membrane_cellpack_ui.RecipePacker", side_effect=AssertionError("Repacked during height edit")):
+                dialog.rows[1]["height_offset"].setValue(5.)
+                self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"][1]["height_offset"], 5.)
+                dialog.rows[1]["height_offset"].setValue(-6.25)
             dialog.reject()
             dialog = MembraneCellpackDialog(tool, self.model)
+            self.assertEqual(dialog.rows[1]["height_offset"].value(), -6.25)
             self.assertFalse(dialog.automatic_count.isChecked())
             self.assertEqual(dialog.count.value(), 150)
             dialog.automatic_count.setChecked(True)

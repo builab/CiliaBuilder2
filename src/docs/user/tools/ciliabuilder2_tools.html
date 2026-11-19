@@ -124,13 +124,15 @@
     on the chosen membrane. The window has a short linked cellPACK acknowledgment
     instead of explanatory paragraphs. The ingredient
     table lets you enable, add, rename or remove lipid beads, proteins and other
-    beads. Each protein has its own <b>PDB ID</b> (for example 1AFO) and outward
-    axis. Lipids have a <b>Source</b> choice: <b>Bead</b>, <b>PDB ID</b> or
+    beads. Each protein has its own <b>PDB ID</b> (for example 1AFO); local +Z
+    points outward without an axis or leaflet selector. Lipids have a <b>Source</b> choice: <b>Bead</b>, <b>PDB ID</b> or
     <b>Local file</b>. Enter an ID or use <b>Browse...</b> for a PDB, mmCIF, MOL2
     or SDF file (compressed PDB/CIF also supported). Molecular lipids use the
     atomic van der Waals shape and source dimensions, not a single bead;
-    their Radius field is disabled. Choose the outward axis toward the leaflet
-    exterior; the outermost atomic envelope sits on the leaflet and the molecule
+    their Radius field is disabled. The table has no axis or leaflet selectors.
+    New lipids and beads populate both leaflets; molecular lipids use source +Z
+    toward each leaflet's exterior. Older lipid/bead recipes retain their saved
+    values. The outermost atomic envelope sits on the leaflet and the molecule
     extends into the wall. One non-water, non-polymer residue from the first
     model supplies the template. Enter its <b>Residue</b> name if there are several
     component types, for example <b>DGA</b> in
@@ -152,8 +154,13 @@
     Repack existing membranes to apply the change; saved layouts are not altered on load.
     The smooth shell is hidden: only lipid beads/molecules and PDB-derived protein
     surfaces remain visible. Packing follows both leaflets and any distorted
-    dome, not the flat end rims. Proteins span the wall mid-plane and use their
-    original Angstrom dimensions; lipid bead centers lie on the two leaflets.
+    dome, not the flat end rims. Each protein's <b>Height offset (A)</b> is measured
+    from its default mid-wall center along the local outward normal. Positive
+    moves outward; negative moves inward. Heights apply only after all ingredients
+    are packed. Later, press Enter or leave the height field to update just those
+    protein copies. Zero restores their packed centers. No collision checks are
+    rerun, so a manual shift can cause overlaps.
+    Proteins retain their original size; lipid bead centers lie on the two leaflets.
     Random area-weighted seeds and neighbor-contact gap filling replace global
     rows. Face-plane intersections and projection constrain candidates to the
     curved mesh, with random protein spins. Each ingredient uses one shared mesh duplicated

@@ -18,6 +18,7 @@ from .membrane_cellpack import (ENGINE, MAX_FILL_PARTICLES, MAX_RECIPE_PARTICLES
 from .membrane_lattice import conflict_graph
 from .membrane_collision import ProteinMesh, outside_protein_meshes
 from .membrane_protein import instance_matrices, validate_pdb_id, validate_protein
+from .membrane_height import MAX_HEIGHT_OFFSET, shifted_group
 from .membrane_molecule import (AtomSpheres, atom_positions, ingredient_source, lipid_key,
                                molecular_conflicts, molecular_lipid, validate_template)
 
@@ -54,6 +55,11 @@ def validate_recipe(recipe):
                 or entry.get("axis") not in ("X", "Y", "Z", "-X", "-Y", "-Z")):
             raise ValueError("Invalid ingredient name, type, amount, radius or leaflet.")
         seen.add(key)
+        offset = entry.get("height_offset", 0.)
+        if (not isinstance(offset, (float, int)) or isinstance(offset, bool)
+                or not -MAX_HEIGHT_OFFSET <= offset <= MAX_HEIGHT_OFFSET
+                or (kind != "protein" and offset != 0)):
+            raise ValueError("Height offset is a signed distance for membrane proteins only (up to 10,000 A).")
         source = ingredient_source(entry)
         if source not in (("bead", "pdb", "file") if kind == "lipid" else
                           ("pdb",) if kind == "protein" else ("bead",)):
@@ -64,7 +70,7 @@ def validate_recipe(recipe):
             if kind == "protein":
                 validate_pdb_id(entry.get("pdb_id", ""))
                 if entry["region"] != "outer":
-                    raise ValueError("Proteins use the outer normal and span the membrane mid-plane.")
+                    raise ValueError("Membrane proteins use the outer leaflet normal.")
                 total_protein += amount
             active.append(entry)
     if total_protein > 100 + 1e-8:
@@ -193,6 +199,7 @@ class RecipePacker:
         if max_particles is not None and not 1 <= int(max_particles) <= MAX_RECIPE_PARTICLES:
             raise ValueError("Use 1-1,000,000 maximum particles, or automatic dense fill.")
         self.recipe, self.templates = copy.deepcopy(recipe), {}
+        self._protein_offsets = {e["key"]: e.get("height_offset", 0.) for e in active if e["kind"] == "protein"}
         for entry in active:
             if entry["kind"] == "protein" or molecular_lipid(entry):
                 key = template_key(entry)
@@ -493,7 +500,7 @@ class RecipePacker:
                     points, normals = np.concatenate((contact, points)), np.concatenate((contact_normals, normals))
                 self.candidate_count += len(points)
                 if is_protein:
-                    points = points-normals*self.thickness/2
+                    points = points - normals * self.thickness / 2
                 spins = self.rng.uniform(0, 2*math.pi, len(points)) if molecule else None
                 keep = self._clear(points, radius, group, normals, spins)
                 points, normals = points[keep], normals[keep]
@@ -555,11 +562,13 @@ class RecipePacker:
         if not self.placed:
             raise ValueError("No particles fitted. Reduce sizes or protein coverage.")
         version = 7 if any(molecular_lipid(e) for e in self.recipe) else 6
+        groups = [shifted_group(g, 0., self._protein_offsets[g["suffix"]]) if g["role"] == "protein" else g
+                  for g in self.groups]
         return dict(schema="ciliabuilder_membrane_packing_v1", engine=ENGINE, algorithm_version=version,
                     particle_only=True, placement_method="random-neighbor-close-packing",
                     protein_lipid_exclusion="triangle-mesh",
                     seed=self.seed, mesh_digest=self.digest, recipe=copy.deepcopy(self.recipe),
-                    templates=copy.deepcopy(self.templates), groups=copy.deepcopy(self.groups),
+                    templates=copy.deepcopy(self.templates), groups=copy.deepcopy(groups),
                     requested_count=self.count, placed_count=self.placed, particle_limit=self.limit,
                     automatic_particle_budget=self.automatic_budget, area_target_count=self.area_target,
                     candidate_count=self.candidate_count, particle_limit_reached=self.limit_reached,

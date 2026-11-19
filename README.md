@@ -210,8 +210,8 @@ installation, external Python, or upstream cellPACK engine is required.
    is disabled during packing/preparation; cancel first to choose another one.
 3. Use the **ingredient table** to enable, add, rename or remove lipids,
    proteins and other beads. Only checked, positive-amount entries are used.
-   Each protein has its own **PDB ID**, for example `1AFO`, and **outward axis**
-   (`X`, `Y`, `Z`, or its negative). PDB coordinates need not be membrane-aligned.
+   Each protein has its own **PDB ID**, for example `1AFO`. Its local +Z axis
+   automatically points outward. The table has no axis or leaflet selectors.
    For a lipid, choose **Source: Bead / PDB ID / Local file**. Molecular lipids
    show their atomic van der Waals shape, not one enclosing sphere. Enter a PDB
    ID, or use **Browse...** for a PDB, mmCIF, MOL2 or SDF file (compressed PDB/CIF
@@ -223,13 +223,13 @@ installation, external Python, or upstream cellPACK engine is required.
 4. **Amount (%)** is nominal outer-surface coverage for proteins (total at most
    100%). For lipids/other beads it is a relative area share, normalized among them
    on each leaflet after reserving protein coverage. For example, amounts 70 and
-   30 divide the remaining bead area 70:30. Beads can use both, outer or inner
+   30 divide the remaining bead area 70:30. New lipid and bead rows use both
    leaflets. Set each bead's radius; molecular lipid/protein sizes come from
    the source and are not scaled, so **Radius** is disabled for molecular entries.
-   For molecular lipids, choose the source axis pointing toward the leaflet's
-   exterior. Its outermost atomic envelope is anchored on the surface and the
-   molecule extends into the membrane wall, on either leaflet. Choose an axis
-   consistent with the head/tail direction; this is not inferred from the ID.
+   New molecular lipid rows use source +Z toward each leaflet's exterior.
+   The outermost atomic envelope is anchored on the surface and the molecule
+   extends into the wall. Older lipid/bead recipes retain their saved axis and
+   leaflet when reopened or repacked.
    Disable proteins and use beads/local lipid files for offline packing. Other beads can be
    named for components such as cholesterol; this does not supply an atomic model.
 5. Leave **Automatic dense-fill budget** enabled, choose a random seed, and
@@ -294,7 +294,12 @@ No separate atomic model is allocated for every placement.
 
 Protein ratio means nominal outer-surface coverage by the protein's projected
 bounding disk, **not percentage of particle count**. Proteins are centered halfway
-into the wall, with their chosen axis following the local outward normal. Lipid
+into the wall during packing. **Height offset (A)** moves each protein along local Z
+only after all ingredients have been packed. Positive is outward; negative is inward.
+For a 40 A wall, +20 A puts the center on the sampled outer surface. After packing,
+edit the value and press Enter or leave the field to move just that protein's copies
+without repacking. Zero returns them to their packed positions. Other particles stay
+fixed, so a manual offset can introduce overlaps. Lipid
 beads are centered on both leaflets; neither class uses the flat end rims.
 Distortion and dome geometry are respected. The previous global rows are no
 longer used by the dialog. Random area-weighted seeds grow local packing fronts;
@@ -336,8 +341,8 @@ tiling. Molecular rendering (proteins plus molecular lipids) is capped at ten mi
 exceptionally large structures are rejected with an error.
 
 This is **built-in geometric packing, not the upstream cellPACK engine or an
-atomistic, biologically validated membrane**. PDB axis and bilayer placement are
-user-controlled approximations, not inferred transmembrane orientation.
+atomistic, biologically validated membrane**. Protein +Z and lipid axis choices
+are geometric assumptions, not inferred transmembrane orientation.
 
 Particles are children of their membrane under `CiliaBuilder2 > Membrane`.
 The membrane's own triangles are hidden; its particle children remain visible.

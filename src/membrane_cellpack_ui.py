@@ -13,9 +13,10 @@ from Qt.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDoubleSp
 
 from .membrane_cellpack import (MAX_FILL_PARTICLES, MAX_RECIPE_PARTICLES, PACKING_KEY, apply_result,
                                export_packing)
-from .membrane_protein import fetch_protein
+from .membrane_protein import cached_z_template, fetch_protein
+from .membrane_height import edit_height
 from .membrane_molecule import ingredient_source, load_lipid, molecular_lipid
-from .membrane_recipe import RecipePacker, default_recipe, template_key, validate_recipe
+from .membrane_recipe import MAX_HEIGHT_OFFSET, RecipePacker, default_recipe, template_key, validate_recipe
 
 
 class MembraneCellpackDialog(QDialog):
@@ -25,6 +26,7 @@ class MembraneCellpackDialog(QDialog):
         self.packer = None
         self._running = False
         self._drafts = {}
+        self._shown_packing = None
         self.templates = {}
         self.setWindowTitle("Particle membrane packing")
         layout = QVBoxLayout(self)
@@ -46,9 +48,10 @@ class MembraneCellpackDialog(QDialog):
         self.seed = QSpinBox(self)
         self.seed.setRange(0, 2147483647)
         form.addRow("Random seed", self.seed)
-        self.table = QTableWidget(0, 10, self)
-        self.table.setHorizontalHeaderLabels(["Use", "Type", "Name", "Amount (%)", "Radius (A)",
-                                              "Source", "PDB ID / file", "Outward axis", "Leaflet", "Remove"])
+        headers = ["Use", "Type", "Name", "Amount (%)", "Radius (A)",
+                   "Source", "PDB ID / file", "Height offset (A)", "Remove"]
+        self.table = QTableWidget(0, len(headers), self)
+        self.table.setHorizontalHeaderLabels(headers)
         self.rows = []
         layout.addWidget(self.table)
         self.add_buttons = []
@@ -129,7 +132,8 @@ class MembraneCellpackDialog(QDialog):
         else:
             self.target.setCurrentIndex(models.index(chosen))
         self.target.blockSignals(previous)
-        if chosen is not self.model:
+        if (chosen is not self.model or
+                (chosen is not None and chosen._cb_membrane_state.get(PACKING_KEY) is not self._shown_packing)):
             self._load_target(chosen)
         self._update_controls()
 
@@ -147,10 +151,11 @@ class MembraneCellpackDialog(QDialog):
     def _load_target(self, model):
         if self.model in self.tool.session.models.list():
             self._drafts[self.model] = dict(
-                saved=self.model._cb_membrane_state.get(PACKING_KEY), recipe=self.recipe(),
+                saved=self._shown_packing, recipe=self.recipe(),
                 automatic_particle_budget=self.automatic_count.isChecked(),
                 particle_limit=self.count.value(), seed=self.seed.value())
         self.model = model
+        self._shown_packing = model._cb_membrane_state.get(PACKING_KEY) if model is not None else None
         self.rows.clear()
         self.table.setRowCount(0)
         self.status.setText("" if model is not None else "Build a membrane to pack.")
@@ -167,6 +172,8 @@ class MembraneCellpackDialog(QDialog):
                 protein = settings["protein"]
                 recipe[1].update(enabled=settings.get("protein_percent", 0) > 0,
                                  amount=settings.get("protein_percent", 0), pdb_id=protein["pdb_id"], axis=protein["axis"])
+                if settings.get("height_offset"):
+                    recipe[1]["height_offset"] = settings["height_offset"]
                 self.templates[template_key(protein)] = copy.deepcopy(protein)
         self.automatic_count.setChecked(settings.get("automatic_particle_budget", True))
         self.count.setValue(settings.get("particle_limit", MAX_FILL_PARTICLES))
@@ -185,7 +192,10 @@ class MembraneCellpackDialog(QDialog):
             entry = dict(key=uuid.uuid4().hex, kind=kind, label=kind.title(), enabled=True,
                          amount=20 if kind == "protein" else 100, radius=20., region="outer" if kind == "protein" else "both",
                          pdb_id="", axis="Z")
-        row = dict(key=entry["key"], kind=kind)
+        # Preserve older lipid/bead recipes without exposing placement selectors.
+        row = dict(key=entry["key"], kind=kind,
+                   source_axis="Z" if kind == "protein" else entry.get("axis", "Z"),
+                   leaflet="outer" if kind == "protein" else entry.get("region", "both"))
         row["enabled"] = QCheckBox(self.table)
         row["enabled"].setChecked(entry["enabled"])
         row["label"] = QLineEdit(entry["label"], self.table)
@@ -222,24 +232,25 @@ class MembraneCellpackDialog(QDialog):
         file_layout.addWidget(row["browse"])
         source_layout.addLayout(file_layout)
         source_layout.addWidget(row["residue_name"])
-        row["axis"] = QComboBox(self.table)
-        row["axis"].addItems(["Z", "X", "Y", "-Z", "-X", "-Y"])
-        row["axis"].setCurrentText(entry.get("axis", "Z"))
-        row["axis"].setToolTip("For molecular lipids, point this source axis toward the leaflet exterior; the molecule extends into the wall. Dimensions are not rescaled.")
         row["pdb_id"].setEnabled(kind == "protein")
-        row["axis"].setEnabled(kind == "protein")
-        row["region"] = QComboBox(self.table)
-        row["region"].addItems(["outer"] if kind == "protein" else ["both", "outer", "inner"])
-        row["region"].setCurrentText(entry["region"])
+        if kind == "protein":
+            height = row["height_offset"] = QDoubleSpinBox(self.table)
+            height.setRange(-MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET)
+            height.setKeyboardTracking(False)
+            height.setValue(entry.get("height_offset", 0.))
+            height.setToolTip("After packing: positive moves the protein outward along local Z, negative inward. Enter to apply; other particles stay fixed.")
+            height.valueChanged.connect(lambda value: self._height_changed(row, value))
         remove = QPushButton("Remove", self.table)
         remove.setAutoDefault(False)
         remove.clicked.connect(lambda checked=False, row=row: self.remove_ingredient(row))
         widgets = [row["enabled"], QLabel("Protein (PDB)" if kind == "protein" else "Lipid" if kind == "lipid" else "Other bead"),
-                   row["label"], row["amount"], row["radius"], row["source"], source_panel, row["axis"], row["region"], remove]
+                   row["label"], row["amount"], row["radius"], row["source"], source_panel,
+                   row.get("height_offset"), remove]
         index = self.table.rowCount()
         self.table.insertRow(index)
         for column, widget in enumerate(widgets):
-            self.table.setCellWidget(index, column, widget)
+            if widget is not None:
+                self.table.setCellWidget(index, column, widget)
         self.rows.append(row)
         row["source"].currentIndexChanged.connect(lambda _index, row=row: self._ingredient_source_changed(row))
         self._ingredient_source_changed(row)
@@ -247,7 +258,6 @@ class MembraneCellpackDialog(QDialog):
     def _ingredient_source_changed(self, row):
         source = row["source"].currentData()
         row["radius"].setEnabled(source == "bead")
-        row["axis"].setEnabled(source != "bead")
         row["pdb_id"].setVisible(source == "pdb")
         row["pdb_id"].setEnabled(source == "pdb")
         row["file_path"].setVisible(source == "file")
@@ -279,14 +289,39 @@ class MembraneCellpackDialog(QDialog):
         for row in self.rows:
             entry = dict(key=row["key"], kind=row["kind"], enabled=row["enabled"].isChecked(),
                      label=row["label"].text().strip(), amount=row["amount"].value(), radius=row["radius"].value(),
-                     pdb_id=row["pdb_id"].text().strip(), axis=row["axis"].currentText(),
-                     region=row["region"].currentText())
+                     pdb_id=row["pdb_id"].text().strip(), axis=row["source_axis"], region=row["leaflet"])
+            if row["kind"] == "protein" and row["height_offset"].value() != 0:
+                entry["height_offset"] = row["height_offset"].value()
             if row["kind"] == "lipid" and row["source"].currentData() != "bead":
                 self._normalize_file_path(row)
                 entry.update(source=row["source"].currentData(), file_path=row["file_path"].text().strip(),
                              residue_name=row["residue_name"].text().strip().upper())
             entries.append(entry)
         return entries
+
+    def _height_changed(self, row, value):
+        if self._running or row not in self.rows or self.model not in self.tool.session.models.list():
+            return
+        saved = self.model._cb_membrane_state.get(PACKING_KEY)
+        if saved is not self._shown_packing:
+            self._refresh_targets()
+            return
+        if not saved:
+            return  # Draft setting for the next packing.
+        entry = next((e for e in saved.get("recipe", []) if e["key"] == row["key"]), None)
+        source = entry or (saved.get("protein") if row["key"] == "protein" else None)
+        if not source or source["pdb_id"].lower() != row["pdb_id"].text().strip().lower():
+            return
+        try:
+            if edit_height(self.tool, self.model, row["key"], value):
+                self._shown_packing = self.model._cb_membrane_state[PACKING_KEY]
+                self.status.setText("Protein height updated. Other particles stayed fixed; overlaps are possible.")
+        except Exception as error:
+            field = row["height_offset"]
+            blocked = field.blockSignals(True)
+            field.setValue((entry or saved).get("height_offset", 0.))
+            field.blockSignals(blocked)
+            self.status.setText(str(error))
 
     def _set_running(self, running):
         self._running = running
@@ -323,7 +358,8 @@ class MembraneCellpackDialog(QDialog):
                     self.cancel_button.setEnabled(False)
                     QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
                     self.templates[key] = (load_lipid(self.tool.session, entry) if molecular_lipid(entry) else
-                                           fetch_protein(self.tool.session, entry["pdb_id"], entry["axis"]))
+                                           cached_z_template(self.templates, entry["pdb_id"]) or
+                                           fetch_protein(self.tool.session, entry["pdb_id"], "Z"))
             if self.model not in self.tool.session.models.list():
                 raise ValueError("Target membrane was closed. Packing cancelled.")
             limit = None if self.automatic_count.isChecked() else self.count.value()
@@ -354,6 +390,7 @@ class MembraneCellpackDialog(QDialog):
                 self.timer.stop()
                 result = self.packer.result()
                 apply_result(self.tool, self.model, result)
+                self._shown_packing = self.model._cb_membrane_state[PACKING_KEY]
                 message = f"Packed {result['placed_count']}/{result['requested_count']} particles."
                 message += (f" Protein coverage: {result['achieved_protein_percent']:.1f}% "
                             f"(requested {result['protein_percent']:.1f}%).")
@@ -363,7 +400,9 @@ class MembraneCellpackDialog(QDialog):
                 if result["protein_render_limit_reached"]:
                     message += " Molecular rendering safety limit reduced the molecule count."
                 if result["placed_count"] < result["requested_count"]:
-                    message += " Crowding/finite search prevented some requested placements; no overlaps were accepted."
+                    message += " Crowding/finite search prevented some requested placements."
+                if any(e.get("height_offset") for e in result["recipe"] if e["enabled"] and e["amount"] > 0):
+                    message += " Protein heights applied after packing; overlaps are possible."
                 message += " " + "; ".join(f"{g['label']}: {len(g['positions'])}/{g['requested_count']}"
                                            for g in result["groups"])
                 self.status.setText(message)

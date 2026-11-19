@@ -368,6 +368,14 @@ def validate_result(result):
             raise ValueError("Invalid packed membrane coordinates, colors or radii.")
         if len(normals) and not np.allclose(np.linalg.norm(normals, axis=1), 1.0, atol=1e-5):
             raise ValueError("Invalid packed membrane surface normals.")
+        if "midwall_positions" in group:
+            base = np.asarray(group["midwall_positions"], dtype=float)
+            settings = next((e for e in result.get("recipe", []) if isinstance(e, dict) and e.get("key") == suffix), result)
+            height = float(settings.get("height_offset", 0.))
+            if group.get("role") != "protein" or base.shape != positions.shape or not np.isfinite(base).all():
+                raise ValueError("Invalid saved mid-wall protein positions.")
+            if not np.allclose(base + height * normals, positions, rtol=0., atol=1e-8):
+                raise ValueError("Saved protein positions do not match their height offset.")
         total += len(positions)
         requested_total += requested
         seen.add(suffix)
@@ -451,6 +459,7 @@ def restore_packing(model, result):
                 continue
             surface = Surface(group["label"], model.session)
             surface._cb_attach_source = False
+            surface._cb_ingredient_key = group["suffix"]
             protein = group_protein(result, group)
             if protein is not None:
                 from .membrane_protein import instance_matrices

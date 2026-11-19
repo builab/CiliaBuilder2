@@ -1174,6 +1174,33 @@ Important:
 - do not assume Mol* export currently exists
 
 
+### Membrane Protein Height Offset (2026-11-19)
+
+Surface recipe rule (independent of annular filling): PDB protein rows in the
+membrane dialog accept a signed `height_offset` in Angstroms from the existing
+mid-wall placement. No axis or leaflet selectors for proteins: new UI packs use
+PDB +Z along the outer triangle normal (including on distorted sides and domes).
+Keep old saved templates/orientations on restore; an explicit repack can recover
+source +Z from an old embedded template without fetching. Pack ALL ingredients at
+zero offset first. Apply absolute per-row heights only to final coordinates, not
+to collision checks, quotas, spins, templates or RNG. Nonzero manual moves may overlap.
+Enter/focus loss or spinner steps after packing update only the matching drawing's
+Places plus saved recipe/result as one undo action. Do not clear annular filler or
+change lipids, other proteins, or visibility. A zero offset restores the reference
+centers. Old offset results without reference centers derive them by subtracting
+the old height along the normal. JSON/exports use final positions exactly once.
+Match drawings by stable ingredient key. For untagged live previews from a
+previous bundle, check all ingredient names, copy counts and positions in
+creation order before tagging; never choose a drawing by name alone.
+No height control for molecular lipids,
+beads or annular filler. Coverage remains nominal projected area.
+
+The membrane ingredient table has nine columns, ending in Height offset and
+Remove. Do not add Outward axis or Leaflet columns or dropdowns for any row.
+New lipid/bead rows use Z/both. Round-trip older non-protein axis/region
+values as recipe data, not widgets (including single-leaflet molecular lipids
+whose cached template key depends on axis). New protein packs use Z/outer.
+
 ## Mol* / Mesoscope Status
 
 Current status:

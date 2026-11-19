@@ -82,6 +82,22 @@ def validate_protein(protein):
     return v, n, t
 
 
+def cached_z_template(templates, pdb_id):
+    """Undo an older source-axis choice without refetching a saved PDB mesh."""
+    for template in templates.values():
+        if template.get("template_kind") == "lipid-molecule" or template.get("pdb_id", "").lower() != pdb_id.lower():
+            continue
+        axis = template["axis"]
+        direction = np.eye(3)["XYZ".index(axis[-1])] * (-1 if axis.startswith("-") else 1)
+        undo = rotation_align_vector_to_vector(direction, (0, 0, 1))
+        vertices = np.asarray(template["vertices"]) @ undo
+        normals = np.asarray(template["normals"]) @ undo
+        return dict(template, axis="Z", vertices=vertices.tolist(), normals=normals.tolist(),
+                    radius=float(np.linalg.norm(vertices, axis=1).max()),
+                    footprint_radius=float(np.linalg.norm(vertices[:, :2], axis=1).max()))
+    return None
+
+
 def instance_matrices(positions, normals, spins=None):
     matrices = np.empty((len(positions), 3, 4), dtype=np.float64)
     for index, (position, normal) in enumerate(zip(positions, normals)):

@@ -240,9 +240,18 @@ class LipidTests(unittest.TestCase):
         dialog = MembraneCellpackDialog(tool, self.model)
         try:
             row = dialog.rows[0]
+            self.assertEqual([dialog.table.horizontalHeaderItem(i).text() for i in range(dialog.table.columnCount())],
+                             ["Use", "Type", "Name", "Amount (%)", "Radius (A)", "Source",
+                              "PDB ID / file", "Height offset (A)", "Remove"])
+            self.assertEqual((dialog.recipe()[0]["axis"], dialog.recipe()[0]["region"]), ("Z", "both"))
+            # Open an older single-leaflet recipe and edit its source without losing its placement.
+            legacy = dict(dialog.recipe()[0], axis="-Y", region="inner")
+            dialog.remove_ingredient(row)
+            dialog.add_ingredient("lipid", legacy)
+            row = dialog.rows[-1]
             row["source"].setCurrentIndex(row["source"].findData("file"))
             self.assertFalse(row["radius"].isEnabled())
-            self.assertTrue(row["axis"].isEnabled())
+            self.assertEqual((dialog.recipe()[-1]["axis"], dialog.recipe()[-1]["region"]), ("-Y", "inner"))
             with patch("Qt.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(self.path), "")):
                 row["browse"].click()
             self.assertEqual(row["file_path"].text(), str(self.path))
@@ -261,15 +270,15 @@ class LipidTests(unittest.TestCase):
                 dialog.start()
                 self.assertIsNotNone(dialog.packer, dialog.status.text())
                 dialog.cancel()
-            row = dialog.rows[0]
+            row = dialog.rows[-1]
             row["source"].setCurrentIndex(row["source"].findData("pdb"))
             row["pdb_id"].setText("1K4C")
             row["residue_name"].setText("DGA")
-            self.assertEqual(dialog.recipe()[0]["source"], "pdb")
-            self.assertEqual(dialog.recipe()[0]["residue_name"], "DGA")
+            self.assertEqual(dialog.recipe()[-1]["source"], "pdb")
+            self.assertEqual(dialog.recipe()[-1]["residue_name"], "DGA")
             row["source"].setCurrentIndex(row["source"].findData("bead"))
             self.assertTrue(row["radius"].isEnabled())
-            self.assertNotIn("source", dialog.recipe()[0])
+            self.assertNotIn("source", dialog.recipe()[-1])
         finally:
             dialog.reject()
             tool.delete()

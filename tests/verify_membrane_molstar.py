@@ -148,6 +148,7 @@ class MolstarTests(unittest.TestCase):
                 self.assertEqual(left.read(name), right.read(name))
 
     def test_native_session_contains_all_world_copies_and_assets(self):
+        self.recipe[1]["height_offset"] = -6.5
         result = self.pack()
         root = restore_packing(self.model, result)
         self.model.position = translation((123, -234, 345)) * rotation((1, 2, -3), 67)
