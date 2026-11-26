@@ -955,12 +955,34 @@ def cbsubmap_impl(
     placed = 0
     places = []
     base_copy = None
+    batch = None
+    if single_big_object and Places is not None and source_long_axis is None:
+        from .attachment_batch import matrices
+        post = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]]) if rotate_xy_90 else np.eye(3)
+        if attach_inout_flip:
+            post = post @ np.diag([-1., -1., 1.])
+        if abs(extra_local_y_deg) > 1e-12:
+            post = post @ _rot_y(extra_local_y_deg)
+        if local_adjust is not None:
+            post = post @ local_adjust
+        batch = matrices(rows, float(attach_diameter_scale), source_is_atomic and not source_is_volume,
+                         PARTICLE_PIXEL_SIZE_SCALE_FOR_MAP, CALIB_SCALE, float(attach_z_offset_deg),
+                         float(attach_all_z_offset_deg), Rc, post, shared_anchor + calib_shift,
+                         float(attach_x_movement) if abs(float(attach_x_movement)) > 1e-12 else 0.,
+                         float(attach_vertical_shift) if abs(float(attach_vertical_shift)) > 1e-12 else 0.,
+                         report=session.logger.info)
+    if batch is not None:
+        base_copy = _copy_source_instance(session, src_map)
+        if base_copy is None:
+            raise RuntimeError("cbsubmap could not create an instance from the source model")
+        _zero_volume_origin(session, base_copy)
+        placed = len(batch)
     tube_ids = sorted({int(float(r.get("rlnHelicalTubeID", 0))) for r in rows})
     tube_index = {tid: i for i, tid in enumerate(tube_ids)}
-    if abs(float(attach_z_offset_deg)) > 1e-12 or abs(float(attach_all_z_offset_deg)) > 1e-12:
+    if batch is None and (abs(float(attach_z_offset_deg)) > 1e-12 or abs(float(attach_all_z_offset_deg)) > 1e-12):
         filament_axes = _star_filament_axes(rows, float(attach_diameter_scale))
 
-    for i, r in enumerate(rows):
+    for i, r in enumerate(rows if batch is None else ()):
         try:
             particle_px_ang = float(r.get("rlnImagePixelSize", 1.0))
         except Exception:
@@ -1108,11 +1130,11 @@ def cbsubmap_impl(
         session.models.add([mcopy], parent=out_root)
         placed += 1
 
-    if bool(single_big_object) and base_copy is not None and len(places) > 0:
+    if bool(single_big_object) and base_copy is not None and placed:
         single_added = False
         if Places is not None:
             try:
-                base_copy.positions = Places(places)
+                base_copy.positions = Places(places) if batch is None else Places(place_array=batch)
                 base_copy.name = f"{source_name} placed on {star_model_obj.name}"
                 base_copy._cb_generated_attached = True
                 base_copy._cb_attached_star_ref = getattr(star_model_obj, "id_string", None)
@@ -1123,6 +1145,8 @@ def cbsubmap_impl(
                 single_added = False
         if not single_added:
             # Fallback if volume instancing is unavailable in current runtime.
+            if batch is not None:
+                places = (Place(matrix=m) for m in batch)
             session.models.close([out_root])
             out_root = Model(f"{star_model_obj.name} <- {source_name}", session)
             out_root._cb_generated_attached = True

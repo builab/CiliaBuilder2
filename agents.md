@@ -545,6 +545,13 @@ Current intended behavior:
 
 ## Attachment Transform Rules
 
+### Batched Attachment
+
+- Keep single-copy instancing, GLB trees/colors, source anchors, volume origin/size, archiving, history and JSON unchanged. On the ordinary instanced path with at least 32 rows, build contiguous float64 Nx3x4 matrices for ChimeraX Places. Preserve STAR order, cached-vs-RELION axes, mixed world/pixel centers, atomic pixel scaling, per-tomogram/tube tangents (including reversed/degenerate tracks), global X and local Z shifts. Keep the scalar path for small jobs, malformed rows, separate models and optional long-axis alignment.
+- CILIABUILDER_ATTACH_DEVICE=auto (default) tests OpenCL from 4096 rows, per process/size bucket/rotation workload. Include allocation and readback; require at least 10% lower transform time and agreement with the CPU before selecting GPU. Missing/failed devices and bad output retry on CPU. Use cpu/opencl for comparison; scalar selects the pre-batch reference. Driver objects must close on success and failure. No extra packages or changes to membrane GPU selection.
+- Native FP64 OpenCL if available; FP32-only devices use compensated high/residual float pairs, returning double-precision ChimeraX storage. Raw FP32 is a benchmark control only. Regression: runscript tests/verify_attachment_batch.py; benchmark: runscript tests/benchmark_attachment.py in a fresh GUI session. Compare every actual placed matrix with scalar at rtol=1e-13 / atol=1e-10; do not claim bitwise equality.
+- M3, ChimeraX 1.11, 9000 tilted STAR placements: median synchronous Attach click from 442 to 123 ms for the example IFT-A GLB, 482 to 149 ms for the aligned MRC. Includes source copy, selectors and history, not initial file open or deferred redraw. Most of this is CPU batching. Compensated GPU composition alone took 2.59 ms vs 3.50 ms batched CPU; plain FP32 shifted probe origins by up to 0.000246 A versus 1.36e-11 A using pairs. Do not extrapolate these timings to other GPUs.
+
 ### STAR Orientation
 
 - RELION/ArtiaX particle placement uses `Rz(-psi) @ Ry(-tilt) @ Rz(-rot)`, acting on column vectors; its columns are local X/Y/Z in the scene.

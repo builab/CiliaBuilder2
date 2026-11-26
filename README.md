@@ -121,6 +121,14 @@ The bundle also exposes these command entry points:
 5. Click `Attach selected STAR + map`.
 6. Save your scene later with `Save session JSON`.
 
+**Attach performance:** the button batches STAR transforms without making a
+separate Python object for every copy. At 4,096 placements or more it compares
+OpenCL GPU compute with batched CPU for the current workload and uses the GPU
+only if it is faster and agrees with the reference. No GPU setup is required;
+source loading, model creation and Undo remain on the CPU. To compare backends,
+launch ChimeraX with `CILIABUILDER_ATTACH_DEVICE=cpu` or `opencl` (default:
+`auto`). Forced OpenCL still falls back safely. This is separate from membrane packing.
+
 ## Example Files
 
 Example inputs in this repo include all examples in the manuscript:

@@ -16,7 +16,7 @@ def _check(status):
 
 
 class OpenCL:
-    def __init__(self, source):
+    def __init__(self, source, kernel_name="contact", require_double=False, double_fallback=None):
         self.owned = []
         self.cl = (C.WinDLL("OpenCL.dll", winmode=0x800) if sys.platform == "win32"
                    else C.CDLL(find_library("OpenCL") or "libOpenCL.so.1"))
@@ -60,6 +60,9 @@ class OpenCL:
         for discrete, memory, device in sorted(devices, reverse=True):
             try:
                 self.dev = P(device)
+                self.emulate_double = require_double and not self.info(self.dev, 0x1032, B)
+                if self.emulate_double and double_fallback is None:
+                    continue
                 name = C.create_string_buffer(512)
                 _check(self.GetDeviceInfo(device, 0x102B, len(name), name, None))
                 self.name = "OpenCL / "+name.value.decode(errors="replace")
@@ -67,10 +70,10 @@ class OpenCL:
                 self.parity = bool(discrete)
                 self.ctx = self.create("Context", "Context", None, 1, C.byref(self.dev), None, None)
                 self.queue = self.create("CommandQueue", "CommandQueue", self.ctx, self.dev, 0)
-                code = C.c_char_p(source.encode())
+                code = C.c_char_p((double_fallback if self.emulate_double else source).encode())
                 program = self.create("ProgramWithSource", "Program", self.ctx, 1, C.byref(code), None)
                 _check(self.BuildProgram(program, 1, C.byref(self.dev), b"-cl-std=CL1.2", None, None))
-                self.kernel = self.create("Kernel", "Kernel", program, b"contact")
+                self.kernel = self.create("Kernel", "Kernel", program, kernel_name.encode("ascii"))
                 return
             except RuntimeError:
                 self.close()
