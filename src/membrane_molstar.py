@@ -64,7 +64,7 @@ def export_membrane_molstar(tool, model, result, path):
     """Serialize the stored packing only; never repack, fetch sources or edit the scene."""
     from chimerax.surface import sphere_geometry
     from .membrane_molecule import validate_template
-    from .membrane_recipe import group_protein
+    from .membrane_recipe import drawing_template
 
     groups = validate_result(result)
     if model not in tool.session.models.list() or result.get("mesh_digest") != mesh_digest(model):
@@ -103,7 +103,7 @@ def export_membrane_molstar(tool, model, result, path):
                     continue
                 name = f"ingredient_{index + 1}"
                 mesh_path, data_path = f"meshes/{name}.ply", f"placements/{name}.bin"
-                template = group_protein(result, group)
+                template = drawing_template(result, group)
                 geometry = (validate_template(template) if template is not None else
                             (vertices * group["radius"], normals, triangles))
                 _write_ply(archive, mesh_path, *geometry)

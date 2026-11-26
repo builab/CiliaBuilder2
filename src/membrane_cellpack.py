@@ -338,7 +338,7 @@ def validate_result(result):
     total = 0
     requested_total = 0
     seen = set()
-    limit = (MAX_RECIPE_PARTICLES if result.get("algorithm_version") in (5, 6, 7) else
+    limit = (MAX_RECIPE_PARTICLES if result.get("algorithm_version") in (5, 6, 7, 8) else
              MAX_FILL_PARTICLES if result.get("particle_only") else MAX_PARTICLES)
     groups = result.get("groups", [])
     if not isinstance(groups, list) or not 1 <= len(groups) <= 20:
@@ -385,7 +385,7 @@ def validate_result(result):
         raise ValueError("Packed membrane count does not match its coordinates.")
     if requested_total != result.get("requested_count"):
         raise ValueError("Packed membrane class quotas do not match its requested count.")
-    if result.get("algorithm_version") in (4, 5, 6, 7):
+    if result.get("algorithm_version") in (4, 5, 6, 7, 8):
         from .membrane_recipe import validate_recipe_result
         if not result.get("particle_only"):
             raise ValueError("Recipe packing must have particle-only geometry.")
@@ -435,7 +435,7 @@ def restore_packing(model, result):
     from chimerax.core.models import Model, Surface
     from chimerax.geometry import Places
     from chimerax.surface import sphere_geometry
-    from .membrane_recipe import group_protein
+    from .membrane_recipe import drawing_template
 
     groups = validate_result(result)
     if result.get("mesh_digest") != mesh_digest(model):
@@ -460,7 +460,7 @@ def restore_packing(model, result):
             surface = Surface(group["label"], model.session)
             surface._cb_attach_source = False
             surface._cb_ingredient_key = group["suffix"]
-            protein = group_protein(result, group)
+            protein = drawing_template(result, group)
             if protein is not None:
                 from .membrane_protein import instance_matrices
                 from .membrane_molecule import validate_template
@@ -503,7 +503,7 @@ def apply_result(tool, model, result):
 def export_packing(tool, model, result, folder):
     """Export exactly the preview, not a second random packing or other scene models."""
     from .cellpack_export import _CellPackExporter
-    from .membrane_recipe import group_protein
+    from .membrane_recipe import drawing_template
 
     groups = validate_result(result)
     if model not in tool.session.models.list() or result["mesh_digest"] != mesh_digest(model):
@@ -534,7 +534,7 @@ def export_packing(tool, model, result, folder):
         # Only generated filenames are used, never arbitrary names read from JSON.
         name = f"ingredient_{index + 1}"
         mesh = folder / "meshes" / f"{name}.dae"
-        protein = group_protein(result, group)
+        protein = drawing_template(result, group)
         if protein is not None:
             from .membrane_molecule import validate_template
             vertices, _, triangles = validate_template(protein)

@@ -132,7 +132,7 @@ def export_session(model, result, groups, scene, path):
     from chimerax.surface import sphere_geometry
     from .membrane_molecule import validate_template
     from .membrane_molstar import _write_ply
-    from .membrane_recipe import group_protein
+    from .membrane_recipe import drawing_template
     vertices, normals, triangles = sphere_geometry(80)
     temporary = None
     entities = []
@@ -144,7 +144,7 @@ def export_session(model, result, groups, scene, path):
                 if not group["positions"]:
                     continue
                 asset_id = uuid.uuid4().hex
-                template = group_protein(result, group)
+                template = drawing_template(result, group)
                 geometry = (validate_template(template) if template is not None else
                             (vertices * group["radius"], normals, triangles))
                 _write_ply(archive, f"assets/{asset_id}", *geometry)

@@ -125,7 +125,7 @@
     instead of explanatory paragraphs. The ingredient
     table lets you enable, add, rename or remove lipid beads, proteins and other
     beads. Each protein has its own <b>PDB ID</b> (for example 1AFO); local +Z
-    points outward without an axis or leaflet selector. Lipids have a <b>Source</b> choice: <b>Bead</b>, <b>PDB ID</b> or
+    points outward by default and can be reversed with <b>Flip Z</b>. Lipids have a <b>Source</b> choice: <b>Bead</b>, <b>PDB ID</b> or
     <b>Local file</b>. Enter an ID or use <b>Browse...</b> for a PDB, mmCIF, MOL2
     or SDF file (compressed PDB/CIF also supported). Molecular lipids use the
     atomic van der Waals shape and source dimensions, not a single bead;
@@ -156,10 +156,11 @@
     surfaces remain visible. Packing follows both leaflets and any distorted
     dome, not the flat end rims. Each protein's <b>Height offset (A)</b> is measured
     from its default mid-wall center along the local outward normal. Positive
-    moves outward; negative moves inward. Heights apply only after all ingredients
-    are packed. Later, press Enter or leave the height field to update just those
-    protein copies. Zero restores their packed centers. No collision checks are
-    rerun, so a manual shift can cause overlaps.
+    moves outward; negative moves inward. <b>Flip Z</b> turns that protein upside
+    down before packing without changing the offset direction. Edits do not
+    change the scene until you click <b>Pack membrane</b>, which applies the
+    current rows, seed and limits together. Cancel keeps the old layout and
+    draft inputs; a completed repack is one Undo action.
     Proteins retain their original size; lipid bead centers lie on the two leaflets.
     Random area-weighted seeds and neighbor-contact gap filling replace global
     rows. Face-plane intersections and projection constrain candidates to the
@@ -171,14 +172,19 @@
     particle count. Overlap rejection and safety limits can lower the achieved
     ratio, which is reported after packing. Counts are area-derived, and the
     search effort also scales with population. Lipid targets estimate 90%
-    coverage; this is not guaranteed.
-    Lipid-protein collision checks use the <b>same triangle mesh as the displayed
-    protein</b>. Enclosing boxes are only a quick preliminary filter, not excluded
+    coverage; this is not guaranteed. A final repair pass penalizes sampled
+    leaflet positions where an entire lipid could still fit. Both bead and
+    molecular lipids are collision-tested. The summary reports remaining
+    admissible probes and particles added; manual preview limits are respected.
+    Lipid-protein collision checks use the <b>full-resolution protein source
+    mesh</b>. Enclosing boxes are only a quick preliminary filter, not excluded
     volume. Surface-distance and closed-mesh inside/outside checks allow beads
     beside irregular proteins without intersections. Cached mesh indices and
     bounded extra gap-search passes help fill isolated pockets. Invalid open or
-    inconsistent protein surfaces fail safely. Protein-protein checks still use
-    conservative enclosing spheres. Repack to apply the new checks; loading an
+    inconsistent protein surfaces fail safely. Mixed proteins take turns toward
+    their individual area targets, with a head start for substantially wider proteins.
+    Overlapping enclosing spheres are accepted only when the oriented full-size
+    protein shapes can be proven separate. Repack to apply the new checks; loading an
     old layout does not change its saved positions or particle sizes.
     Protein geometry is fetched once from RCSB and represented
     by a shared 6-Angstrom Gaussian surface from the first deposited model's
@@ -190,17 +196,24 @@
     Bead lipids/other beads are coarse proxies; molecular lipids use their atoms'
     default van der Waals radii. Atom-to-atom and atom-to-bead collision tests
     reject overlaps without reserving one large sphere around a long lipid;
-    lipid atoms are also checked against the displayed protein mesh. Outward
+    lipid atoms are also checked against the full-resolution protein mesh. Outward
     axes and head/tail embedding are manual assumptions, not inferred biology.
     Up to 500 atoms and 200-Angstrom source extent per lipid are supported.
-    The ten-million instanced-triangle budget applies to all molecular entries;
-    reaching it is reported and can reduce coverage.
+    The ten-million instanced-triangle budget first reduces shared protein drawing
+    detail, not the area target or the size used for packing. Counts can still
+    be reduced when minimum detail is too costly, a manual preview cap is active,
+    or collisions prevent placement. The summary reports actual/target coverage per PDB.
+    <b>Pack membrane</b> batches lipid/bead-to-protein collision checks on Metal
+    (Apple silicon) or a compatible OpenCL GPU. Integrated OpenCL GPUs test distances;
+    discrete GPUs and Metal also test whether a site is inside a protein. Uncertain
+    contacts and unavailable/failed devices use the CPU. The dialog shows only
+    [GPU] or [CPU]; the Log retains details. No extra Python package is required.
   </p>
   <p>
     <b>Export package...</b> saves just this membrane and its preview to a unique
     folder with APR/CPR JSON, meshes, ingredients and a pseudo-site mmCIF. All asset
     references are relative. Open the APR with <b>cbopenapr</b> or open the CIF
-    directly. APR includes full protein/lipid meshes and beads, with the shell
+    directly. APR includes the preview protein/lipid meshes and beads, with the shell
     hidden; CIF contains particle centers, not replicated atoms.
     Packing supports Undo/Redo and session JSON, including embedded protein
     and molecular lipid geometry, ingredient recipes and random spins for offline

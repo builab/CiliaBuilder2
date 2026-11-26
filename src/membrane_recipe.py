@@ -16,9 +16,11 @@ from scipy.spatial import cKDTree
 from .membrane_cellpack import (ENGINE, MAX_FILL_PARTICLES, MAX_RECIPE_PARTICLES, MAX_PROTEIN_TRIANGLES,
                                SurfacePacker, mesh_digest)
 from .membrane_lattice import conflict_graph
+from .membrane_detail import budget_meshes
 from .membrane_collision import ProteinMesh, outside_protein_meshes
-from .membrane_protein import instance_matrices, validate_pdb_id, validate_protein
-from .membrane_height import MAX_HEIGHT_OFFSET, shifted_group
+from .membrane_gpu import CollisionDevice
+from .membrane_protein import cached_z_template, instance_matrices, validate_pdb_id, validate_protein
+from .membrane_height import MAX_HEIGHT_OFFSET
 from .membrane_molecule import (AtomSpheres, atom_positions, ingredient_source, lipid_key,
                                molecular_conflicts, molecular_lipid, validate_template)
 
@@ -102,14 +104,16 @@ class MeshLeaflet:
         self.area = float(self.cumulative[-1])
         self.tree = cKDTree(self.faces.mean(axis=1))
 
-    def sample(self, rng, count):
+    def sample(self, rng, count, return_faces=False, stratified=False):
         samples = rng.random((count, 3))
+        if stratified:
+            samples[:, 0] = (np.arange(count) + samples[:, 0])/count
         indices = np.searchsorted(self.cumulative, samples[:, 0]*self.area)
         u, v = np.sqrt(samples[:, 1]), samples[:, 2]
         faces = self.faces[indices]
         points = ((1-u)[:, None]*faces[:, 0] + (u*(1-v))[:, None]*faces[:, 1]
                   + (u*v)[:, None]*faces[:, 2])
-        return points, self.normals[indices]
+        return (points, self.normals[indices], indices) if return_faces else (points, self.normals[indices])
 
     def project(self, points, return_faces=False):
         # Local projection tests several triangles, including edges. Every output
@@ -204,6 +208,8 @@ class RecipePacker:
             if entry["kind"] == "protein" or molecular_lipid(entry):
                 key = template_key(entry)
                 template = (templates or {}).get(key)
+                if template is None and entry["kind"] == "protein":
+                    template = cached_z_template(templates or {}, entry["pdb_id"], entry["axis"])
                 validate_template(template)
                 if template_key(template) != key:
                     raise ValueError("Molecular template does not match its source and axis.")
@@ -220,6 +226,8 @@ class RecipePacker:
         self.digest = mesh_digest(model)
         self.groups, self.tasks = [], []
         self._bead_sites = {}
+        self.lipid_tasks = {}
+        self.gap_scores = []
         self.mixed_beads = sum(e["kind"] != "protein" for e in active) > 1
         protein_fraction = sum(e["amount"] for e in active if e["kind"] == "protein") / 100
         quotas = []
@@ -244,13 +252,9 @@ class RecipePacker:
                     quota = int(.90*self.leaflets[region].area*(1-protein_fraction)
                                 * entry["amount"]/weight/(math.pi*(protein["footprint_radius"] if protein else radius)**2))
                     quotas.append([index, region, quota])
-        triangle_count = sum(q*len(self.templates[self.groups[i]["template_key"]]["triangles"])
-                             for i, _, q in quotas if self.groups[i]["template_key"])
-        self.render_limited = triangle_count > MAX_PROTEIN_TRIANGLES
-        if self.render_limited:
-            for task in quotas:
-                if self.groups[task[0]]["template_key"]:
-                    task[2] = int(task[2]*MAX_PROTEIN_TRIANGLES/triangle_count)
+                    if entry["kind"] == "lipid":
+                        self.lipid_tasks[index, region] = int(.90*self.leaflets[region].area
+                            * entry["amount"]/weight/(math.pi*(protein["footprint_radius"] if protein else radius)**2))
         total = sum(q[2] for q in quotas)
         self.area_target = total
         if self.automatic_budget and total > MAX_RECIPE_PARTICLES:
@@ -271,6 +275,12 @@ class RecipePacker:
                 counts[i] += 1
             for task, count in zip(quotas, counts):
                 task[2] = int(count)
+        self.display_meshes, triangle_count = budget_meshes(self.groups, self.templates, quotas, MAX_PROTEIN_TRIANGLES)
+        self.render_limited = triangle_count > MAX_PROTEIN_TRIANGLES
+        if self.render_limited:
+            for task in quotas:
+                if self.groups[task[0]]["template_key"]:
+                    task[2] = task[2] * MAX_PROTEIN_TRIANGLES // triangle_count
         for i, region, quota in quotas:
             self.groups[i]["requested_count"] += quota
             if quota:
@@ -285,6 +295,7 @@ class RecipePacker:
         self._protein_boxes = {}
         self._protein_meshes = {}
         self._lipid_atoms = {}
+        self.device = CollisionDevice()
         self.done, self._cancelled = False, False
         self._work = self._pack()
 
@@ -304,6 +315,7 @@ class RecipePacker:
                 keep[start:start+block] = allowed.all(1)
             return keep
         keep = np.ones(len(points), bool)
+        proteins = []
         for other, sites in zip(self.groups, self._sites):
             if not sites.count:
                 continue
@@ -328,13 +340,16 @@ class RecipePacker:
                               self._protein_meshes[key])
                     self._protein_boxes[other["suffix"]] = cached
                 _, tree, rotations, mesh = cached
-                # Do not spend exact mesh queries on candidates already rejected
-                # by beads/other proteins. Bounds alone must never reject a site.
-                keep[keep] &= outside_protein_meshes(points[keep], tree, rotations,
-                            mesh, other["radius"], radius, .001*radius)
+                if self.device.mode == "cpu" or (self.device.attempted and self.device.driver is None):
+                    keep[keep] &= outside_protein_meshes(points[keep], tree, rotations, mesh,
+                                                         other["radius"], radius, .001*radius)
+                else:
+                    proteins.append((tree, rotations, mesh, other["radius"]))
             else:
                 distance, _ = sites.query(points)
                 keep &= distance >= radius+other["radius"]+.001*min(radius, other["radius"])
+        if proteins and keep.any():
+            keep[keep] &= self.device.clear(points[keep], proteins, radius)
         return keep
 
     def _contacts(self, points, normals, radius, leaflet, visits, radii=None, tree=None):
@@ -416,9 +431,14 @@ class RecipePacker:
     def _pack(self):
         proteins = [t for t in self.tasks if self.groups[t[0]]["role"] == "protein"]
         beads = [t for t in self.tasks if self.groups[t[0]]["role"] != "protein"]
-        yield from self._pack_tasks(proteins)
+        if len(proteins) > 1:
+            from .membrane_mixture import pack_proteins
+            yield from pack_proteins(self, proteins)
+        else:
+            yield from self._pack_tasks(proteins)
         if len({t[0] for t in beads}) <= 1:
             yield from self._pack_tasks(beads)
+            yield from self._finish_lipids()
             return
         # Mixed beads must grow together, not fill one species' domains first
         # and force every later species into a macroscopic leftover patch.
@@ -444,6 +464,11 @@ class RecipePacker:
             for item in workers:
                 if item is not None:
                     item[0].close()
+        yield from self._finish_lipids()
+
+    def _finish_lipids(self):
+        from .membrane_gaps import repair_lipid_gaps
+        yield from repair_lipid_gaps(self)
 
     def _pack_tasks(self, tasks):
         for index, region, quota in tasks:
@@ -500,7 +525,7 @@ class RecipePacker:
                     points, normals = np.concatenate((contact, points)), np.concatenate((contact_normals, normals))
                 self.candidate_count += len(points)
                 if is_protein:
-                    points = points - normals * self.thickness / 2
+                    points = points + normals * (self._protein_offsets[group["suffix"]]-self.thickness/2)
                 spins = self.rng.uniform(0, 2*math.pi, len(points)) if molecule else None
                 keep = self._clear(points, radius, group, normals, spins)
                 points, normals = points[keep], normals[keep]
@@ -545,11 +570,16 @@ class RecipePacker:
                 next(self._work)
             except StopIteration:
                 self.done = True
+                self.device.close()
+            except Exception:
+                self.device.close()
+                raise
         return self.done
 
     def cancel(self):
         self._cancelled = True
         self._work.close()
+        self.device.close()
         self._bead_sites.clear()
         self._sites.clear()
         self._protein_boxes.clear()
@@ -562,13 +592,21 @@ class RecipePacker:
         if not self.placed:
             raise ValueError("No particles fitted. Reduce sizes or protein coverage.")
         version = 7 if any(molecular_lipid(e) for e in self.recipe) else 6
-        groups = [shifted_group(g, 0., self._protein_offsets[g["suffix"]]) if g["role"] == "protein" else g
-                  for g in self.groups]
+        if self.display_meshes or self.render_limited:
+            version = 8
+        groups = copy.deepcopy(self.groups)
+        for group in groups:
+            height = self._protein_offsets.get(group["suffix"])
+            if height and group["positions"]:
+                group["midwall_positions"] = (np.asarray(group["positions"])
+                                               - height*np.asarray(group["normals"])).tolist()
         return dict(schema="ciliabuilder_membrane_packing_v1", engine=ENGINE, algorithm_version=version,
                     particle_only=True, placement_method="random-neighbor-close-packing",
                     protein_lipid_exclusion="triangle-mesh",
                     seed=self.seed, mesh_digest=self.digest, recipe=copy.deepcopy(self.recipe),
-                    templates=copy.deepcopy(self.templates), groups=copy.deepcopy(groups),
+                    templates=copy.deepcopy(self.templates), groups=groups,
+                    lipid_gap_scores=copy.deepcopy(self.gap_scores),
+                    **({"protein_display_meshes": copy.deepcopy(self.display_meshes)} if version == 8 else {}),
                     requested_count=self.count, placed_count=self.placed, particle_limit=self.limit,
                     automatic_particle_budget=self.automatic_budget, area_target_count=self.area_target,
                     candidate_count=self.candidate_count, particle_limit_reached=self.limit_reached,
@@ -586,6 +624,10 @@ def validate_recipe_result(result):
     if not isinstance(templates, dict) or len(templates) > 20 or set(active) != {g["suffix"] for g in groups}:
         raise ValueError("Saved ingredients do not match the packing recipe.")
     used, triangles = set(), 0
+    display = result.get("protein_display_meshes", {})
+    if (not isinstance(display, dict) or (display and result.get("algorithm_version") != 8)
+            or set(display) - {g.get("template_key") for g in groups if g["role"] == "protein"}):
+        raise ValueError("Invalid protein display mesh references.")
     for group in groups:
         entry = active[group["suffix"]]
         spin = np.asarray(group.get("spins"), float)
@@ -595,8 +637,8 @@ def validate_recipe_result(result):
             raise ValueError("Saved ingredient type/leaflet does not match the recipe.")
         key = group.get("template_key")
         if entry["kind"] == "protein" or molecular_lipid(entry):
-            if molecular_lipid(entry) and result.get("algorithm_version") != 7:
-                raise ValueError("Molecular lipids require packing format version 7.")
+            if molecular_lipid(entry) and result.get("algorithm_version") not in (7, 8):
+                raise ValueError("Molecular lipids require packing format version 7 or later.")
             if key != template_key(entry):
                 raise ValueError("Saved molecular reference does not match its recipe.")
             protein = templates.get(key)
@@ -604,6 +646,12 @@ def validate_recipe_result(result):
             if template_key(protein) != key or abs(group["radius"]-protein["radius"]) > 1e-5:
                 raise ValueError("Invalid molecular template identity/radius.")
             used.add(key)
+            if key in display:
+                mesh = display[key]
+                if not isinstance(mesh, dict) or set(mesh) != {"vertices", "normals", "triangles"}:
+                    raise ValueError("Invalid protein drawing geometry.")
+                protein = dict(protein, **mesh)
+                validate_protein(protein)
             triangles += len(group["positions"])*len(protein["triangles"])
         elif key is not None or abs(group["radius"]-entry["radius"]) > 1e-5:
             raise ValueError("Invalid bead template/radius.")
@@ -611,15 +659,16 @@ def validate_recipe_result(result):
         raise ValueError("Invalid or oversized packed molecular templates.")
     if (not 0 <= int(result.get("seed", -1)) <= 2147483647
             or not 1 <= int(result.get("particle_limit", 0)) <= (MAX_RECIPE_PARTICLES
-                if result.get("algorithm_version") in (5, 6, 7) else MAX_FILL_PARTICLES)
+                if result.get("algorithm_version") in (5, 6, 7, 8) else MAX_FILL_PARTICLES)
             or result["requested_count"] > result["particle_limit"]):
         raise ValueError("Invalid saved packing limits/seed.")
-    if result.get("algorithm_version") in (5, 6, 7):
+    if result.get("algorithm_version") in (5, 6, 7, 8):
         automatic, target = result.get("automatic_particle_budget"), result.get("area_target_count")
         if (not isinstance(automatic, bool) or not isinstance(target, int) or target < result["requested_count"]
-                or (automatic and (target != result["requested_count"] or result["particle_limit_reached"]))):
+                or (automatic and (result["particle_limit_reached"] or (target != result["requested_count"]
+                    and not (result.get("algorithm_version") == 8 and result.get("protein_render_limit_reached")))))):
             raise ValueError("Invalid saved density budget.")
-    if result.get("algorithm_version") in (6, 7) and result.get("protein_lipid_exclusion") != "triangle-mesh":
+    if result.get("algorithm_version") in (6, 7, 8) and result.get("protein_lipid_exclusion") != "triangle-mesh":
         raise ValueError("Invalid saved protein collision method.")
     for key in ("outer_area", "inner_area"):
         area = float(result.get(key, 0))
@@ -635,7 +684,13 @@ def validate_recipe_result(result):
 
 
 def group_protein(result, group):
-    if result.get("algorithm_version") in (4, 5, 6, 7):
+    if result.get("algorithm_version") in (4, 5, 6, 7, 8):
         key = group.get("template_key")
         return result["templates"][key] if key else None
     return result.get("protein") if result.get("particle_only") and group["suffix"] == "protein" else None
+
+
+def drawing_template(result, group):
+    full = group_protein(result, group)
+    mesh = result.get("protein_display_meshes", {}).get(group.get("template_key"))
+    return dict(full, **mesh) if mesh else full

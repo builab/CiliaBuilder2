@@ -166,6 +166,26 @@ class LipidTests(unittest.TestCase):
         self.assertEqual(len(surface.positions), len(group["positions"]))
         np.testing.assert_allclose(surface.vertices, self.template["vertices"])
 
+    def test_repaired_molecular_lipids_respect_each_atom_on_both_leaflets(self):
+        from scipy.spatial import cKDTree
+        v,n,t = sphere_geometry(80)
+        protein = dict(pdb_id="1AFO", axis="Z", vertices=(v*10).tolist(), normals=n.tolist(),
+                       triangles=t.tolist(), radius=10., footprint_radius=10.)
+        entry = dict(default_recipe()[1], enabled=True, pdb_id="1AFO", amount=100., height_offset=150.)
+        result = self.pack([self.entry,entry], {template_key(self.entry):self.template,"1afo:Z":protein}, limit=None)
+        g = result["groups"][0]
+        for s in result["lipid_gap_scores"]:
+            self.assertGreater(s["added"],0)
+            self.assertLess(s["free_after"],s["free_before"])
+        self.assertEqual(sum(s["added"] for s in result["lipid_gap_scores"]),len(g["positions"]))
+        atoms = atom_positions(self.template,g["positions"],g["normals"],g["spins"])
+        xyz = atoms.reshape(-1,3)
+        radii = np.asarray(self.template["atom_radii"])
+        pairs = cKDTree(xyz).query_pairs(2.001*radii.max(),output_type="ndarray")
+        a,b = pairs[pairs[:,0]//len(radii) != pairs[:,1]//len(radii)].T
+        ra,rb = radii[a%len(radii)],radii[b%len(radii)]
+        self.assertTrue((np.linalg.norm(xyz[a]-xyz[b],axis=1) >= ra+rb+.001*np.minimum(ra,rb)-1e-7).all())
+
     def test_mixed_beads_proteins_molecules_and_offline_json_undo_export(self):
         v, n, t = sphere_geometry(80)
         protein = dict(pdb_id="1AFO", axis="Z", vertices=(v*10).tolist(), normals=n.tolist(),

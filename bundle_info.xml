@@ -48,6 +48,7 @@
   </Dependencies>
 
   <DataFiles>
+    <DataFile>packing_kernels/*.cl</DataFile>
     <DataFile>docs/user/*.html</DataFile>
     <DataFile>docs/user/*.svg</DataFile>
     <DataFile>docs/user/*.png</DataFile>

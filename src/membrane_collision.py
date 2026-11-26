@@ -196,9 +196,8 @@ class ProteinMesh:
         return keep
 
 
-def outside_protein_meshes(points, tree, rotations, mesh, protein_radius, bead_radius, gap):
-    """Sphere/box broad phase, actual mesh narrow phase for ALL nearby proteins."""
-    keep = np.ones(len(points), bool)
+def protein_candidates(points, tree, rotations, mesh, protein_radius, bead_radius, gap):
+    """Yield bounded (candidate indices, protein-local points) after sphere/box filtering."""
     distance = protein_radius + bead_radius + gap + mesh.tolerance
     for start in range(0, len(points), 512):
         block = points[start:start+512]
@@ -214,6 +213,13 @@ def outside_protein_meshes(points, tree, rotations, mesh, protein_radius, bead_r
         lo, hi = mesh.bounds
         outside = np.maximum(np.maximum(lo-local, local-hi), 0)
         near = np.sum(outside*outside, axis=1) <= (bead_radius+gap+mesh.tolerance)**2
-        collision = ~mesh.clear(local[near], bead_radius, gap)
-        keep[start+sites[near][collision]] = False
+        if near.any():
+            yield start+sites[near], local[near]
+
+
+def outside_protein_meshes(points, tree, rotations, mesh, protein_radius, bead_radius, gap):
+    """Sphere/box broad phase, actual mesh narrow phase for ALL nearby proteins."""
+    keep = np.ones(len(points), bool)
+    for sites, local in protein_candidates(points, tree, rotations, mesh, protein_radius, bead_radius, gap):
+        keep[sites[~mesh.clear(local, bead_radius, gap)]] = False
     return keep

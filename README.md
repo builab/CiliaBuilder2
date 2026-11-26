@@ -211,7 +211,7 @@ installation, external Python, or upstream cellPACK engine is required.
 3. Use the **ingredient table** to enable, add, rename or remove lipids,
    proteins and other beads. Only checked, positive-amount entries are used.
    Each protein has its own **PDB ID**, for example `1AFO`. Its local +Z axis
-   automatically points outward. The table has no axis or leaflet selectors.
+   points outward by default; **Flip Z** reverses it. The table has no general axis or leaflet selectors.
    For a lipid, choose **Source: Bead / PDB ID / Local file**. Molecular lipids
    show their atomic van der Waals shape, not one enclosing sphere. Enter a PDB
    ID, or use **Browse...** for a PDB, mmCIF, MOL2 or SDF file (compressed PDB/CIF
@@ -293,14 +293,17 @@ dependencies when restoring/repacking a saved template on another computer.
 No separate atomic model is allocated for every placement.
 
 Protein ratio means nominal outer-surface coverage by the protein's projected
-bounding disk, **not percentage of particle count**. Proteins are centered halfway
-into the wall during packing. **Height offset (A)** moves each protein along local Z
-only after all ingredients have been packed. Positive is outward; negative is inward.
-For a 40 A wall, +20 A puts the center on the sampled outer surface. After packing,
-edit the value and press Enter or leave the field to move just that protein's copies
-without repacking. Zero returns them to their packed positions. Other particles stay
-fixed, so a manual offset can introduce overlaps. Lipid
-beads are centered on both leaflets; neither class uses the flat end rims.
+bounding disk, **not percentage of particle count**. **Flip Z** turns that protein
+upside down by a rigid half-turn before packing; it does not mirror the PDB.
+**Height offset (A)** is measured from the mid-wall along the outward membrane
+normal, even when flipped. For a 40 A wall, +20 A puts the center on the outer
+surface. Height and Flip Z edits are drafts: Enter, leaving the field, and
+toggling the checkbox do not change the layout. Click **Pack membrane** once
+to apply all current ingredients, poses, seed and budget together. Cancel keeps
+the last completed layout and your draft inputs; a successful pack is one Undo action.
+Export uses the last completed layout, not unbuilt edits.
+Loading a saved layout does not repack it. Lipid beads are centered on both
+leaflets; neither class uses the flat end rims.
 Distortion and dome geometry are respected. The previous global rows are no
 longer used by the dialog. Random area-weighted seeds grow local packing fronts;
 near-contact candidates around one or two neighbors fill gaps. Sphere/face-plane
@@ -312,14 +315,26 @@ Each ingredient mesh is created once and displayed using ChimeraX instancing.
 Mixed bead types grow in interleaved rounds, with contact proposals using each
 neighbor's actual radius, so smaller components can fill gaps between larger ones.
 
+After growth, each leaflet is probed for holes where an entire enabled lipid
+would fit without a collision. Repair tries more poses in bounded rounds,
+prioritizing sites that close the most detected openings. Automatic dense fill
+can add lipids where a displaced protein left space; manual caps and molecular
+render limits still apply. The summary gives the residual free probes and number
+of lipids added. This is a sampled fit test, not a measurement of bare membrane
+area or a guarantee of a perfect tiling.
+
 This independent implementation is informed by ingredient prioritization and
 neighbor-biased `closePacking` in the [cellPACK paper](https://doi.org/10.1038/nmeth.3204)
 and [official implementation](https://github.com/mesoscope/cellpack). Our triangle
 sampler/contact-front method is **not the upstream grid implementation**, molecular
 dynamics, or a proof of the globally closest packing. Searches are bounded.
 
-Bead-bead and protein-protein checks retain sphere separation. Bead-protein
-checks now use the **same triangle surface displayed in ChimeraX**, not the
+Beads retain sphere separation. In multi-protein recipes, similarly sized
+proteins take turns toward their area targets. Substantially wider proteins get
+a head start before small copies fill the remaining pockets. Two overlapping
+bounding spheres can be accepted only if the oriented full-size protein surfaces
+are provably separated. Single-protein recipes retain sphere separation.
+Bead-protein checks use the **full-resolution source surface**, not the
 protein's enclosing box. Boxes only accelerate the preliminary search. Exact
 surface clearance plus a closed-mesh inside/outside test allow beads into empty
 box corners and sufficiently large grooves without putting them inside proteins.
@@ -328,17 +343,33 @@ gap-search passes look for pockets missed by the growing bead fronts.
 Protein surfaces must be closed and consistently triangulated; malformed
 templates fail safely rather than permitting unchecked intersections. Repack an
 existing membrane to use these checks; saved layouts are restored unchanged.
+**Pack membrane** automatically batches independent bead/lipid-atom versus protein
+mesh checks from the same placement round. Apple silicon uses Metal; other
+systems try OpenCL 1.2 through the installed GPU driver (including NVIDIA on
+Windows/Linux, without a CUDA toolkit). Discrete GPUs test both distance and
+inside/outside; integrated OpenCL GPUs offload distance, with inside/outside
+finished on the CPU. Near-boundary cases, unavailable drivers and failed batches
+use the CPU reference. The dialog shows only `[GPU]` or `[CPU]`; the Log
+retains device and fallback details.
+There is no separate installation or GPU setting required. Protein-only and
+bead-only recipes have no such collision workload. For troubleshooting, launch
+ChimeraX with `CILIABUILDER_PACKING_DEVICE=cpu` to force the reference path.
 Molecular lipids instead use the union of their individual atomic spheres, with
 orientation and random spin included. Atom-to-atom and atom-to-bead exclusions
 do not reserve a large empty sphere around a long lipid. Against proteins,
-each atom is checked against the same displayed protein triangle mesh. Contact
+each atom is checked against the full-resolution protein triangle mesh. Contact
 proposals/area targets use the lipid's projected footprint; final acceptance
 uses full 3D collisions across both leaflets. This does not simulate molecular
 flexibility, add missing atoms, relax bonds, or prove globally optimal packing.
 Crowding and safety limits can still reduce coverage; achieved
 coverage and partial counts are reported. This is not a guarantee of gap-free
-tiling. Molecular rendering (proteins plus molecular lipids) is capped at ten million instanced triangles;
-exceptionally large structures are rejected with an error.
+tiling. Above ten million instanced molecular triangles, CiliaBuilder first reduces
+the detail of shared protein **drawings**, not protein size or requested coverage.
+The preview and mesh exports use that detail; the complete source geometry is kept
+for collisions and offline repacking. A manual preview limit, rendering costs that
+remain too high at minimum detail, or crowding can still reduce counts. The packing
+summary shows achieved and requested coverage separately for each PDB. Repack
+an existing membrane to apply these changes; loading a session preserves its layout.
 
 This is **built-in geometric packing, not the upstream cellPACK engine or an
 atomistic, biologically validated membrane**. Protein +Z and lipid axis choices

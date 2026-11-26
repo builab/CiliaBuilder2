@@ -86,6 +86,75 @@ class RecipeTests(unittest.TestCase):
         nearest = cKDTree(points).query(points, k=2)[0][:, 1]
         self.assertGreaterEqual(nearest.min(), 14.)
 
+    def test_mixed_protein_density_and_oriented_clearance(self):
+        recipe, templates = self.mixture()
+        proteins = recipe[1:3] + [dict(recipe[1], key="third", pdb_id="1UBQ")]
+        templates["1ubq:Z"] = self.protein("1UBQ")
+        low = self.pack(proteins, templates, limit=None)
+        for e in proteins:
+            e["amount"] = 20.
+        high = self.pack(proteins, templates, limit=None)
+        self.assertGreater(high["achieved_protein_percent"], low["achieved_protein_percent"] + 20)
+        self.assertTrue(all(len(g["positions"]) >= .9*g["requested_count"] for g in high["groups"]))
+        centers, normals, vertices = [], [], []
+        for g in high["groups"]:
+            source = np.asarray(templates[g["template_key"]]["vertices"])
+            for m in instance_matrices(g["positions"], g["normals"], g["spins"]):
+                centers.append(m[:, 3])
+                normals.append(m[:, 2])
+                vertices.append(source @ m[:, :3].T + m[:, 3])
+        pairs = cKDTree(centers).query_pairs(40.)
+        self.assertTrue(pairs, "Oriented shapes should fit closer than their enclosing spheres")
+        for a, b in pairs:
+            d = centers[b]-centers[a]
+            n = normals[a]+normals[b]
+            tang = d - np.dot(n, d)*n/max(np.dot(n, n), 1e-30)
+            self.assertTrue(any((vertices[a] @ axis).max() < (vertices[b] @ axis).min()
+                                for axis in (d, tang)), "Actual transformed full-resolution meshes overlap")
+
+    def test_render_budget_changes_drawing_not_density_or_saved_instances(self):
+        from src.membrane_molstar import export_membrane_molstar
+        rec, templates = self.mixture()
+        proteins = rec[1:3] + [dict(rec[1], key="third", pdb_id="1UBQ")]
+        templates["1ubq:Z"] = self.protein("1UBQ")
+        v, n, t = sphere_geometry(1000)
+        for template in templates.values():
+            template.update(vertices=(v*[8, 12, 20]).tolist(), normals=n.tolist(), triangles=t.tolist())
+        baseline = self.pack(proteins, templates, limit=None)
+        budget = 250 * baseline["requested_count"]
+        with patch("src.membrane_recipe.MAX_PROTEIN_TRIANGLES", budget):
+            layout = self.pack(proteins, templates, limit=None)
+            self.assertEqual(layout["algorithm_version"], 8)
+            self.assertFalse(layout["protein_render_limit_reached"])
+            self.assertEqual(layout["groups"], baseline["groups"])
+            self.assertEqual(layout["templates"], baseline["templates"])
+            meshes = layout["protein_display_meshes"]
+            cost = sum(len(meshes[g["template_key"]]["triangles"]) * len(g["positions"])
+                       for g in layout["groups"])
+            self.assertLessEqual(cost, budget)
+            with patch("chimerax.core.fetch.fetch_file", side_effect=AssertionError("Unexpected refetch")):
+                loaded = json.loads(json.dumps(layout))
+                root = restore_packing(self.model, loaded)
+                for g, drawing in zip(layout["groups"], root.child_models()):
+                    self.assertEqual(len(drawing.positions), len(g["positions"]))
+                    self.assertEqual(len(drawing.triangles), len(meshes[g["template_key"]]["triangles"]))
+                with tempfile.TemporaryDirectory() as folder:
+                    export_packing(self.tool, self.model, loaded, Path(folder) / "apr")
+                    for suffix in (".molx", ".zip"):
+                        report = export_membrane_molstar(self.tool, self.model, loaded, Path(folder)/("test"+suffix))
+                        self.assertEqual(report["particle_count"], layout["placed_count"])
+            with self.assertRaises(ValueError):
+                validate_result(dict(layout, protein_display_meshes={}))
+            with self.assertRaises(ValueError):
+                validate_result(dict(layout, protein_display_meshes={"bad": {}}))
+            sparse = self.pack(proteins, templates, limit=3)
+            self.assertEqual(sparse["requested_count"], 3)
+            self.assertNotIn("protein_display_meshes", sparse)
+        with patch("src.membrane_recipe.MAX_PROTEIN_TRIANGLES", 2500):
+            limited = self.pack(proteins, templates, limit=None)
+            self.assertTrue(limited["protein_render_limit_reached"])
+            self.assertGreater(limited["area_target_count"], limited["requested_count"])
+
     def test_every_point_and_normal_on_real_distorted_faces(self):
         result = self.pack()
         faces = self.model.vertices[self.model.triangles[self.model._cb_membrane_outer_faces |
@@ -125,6 +194,49 @@ class RecipeTests(unittest.TestCase):
         for offset in (float("nan"), float("inf"), -10001):
             with self.assertRaisesRegex(ValueError, "Height offset"):
                 validate_recipe([dict(entry, height_offset=offset)])
+
+    def test_flip_is_a_rigid_half_turn_and_height_stays_outward(self):
+        recipe, templates = self.mixture()
+        entry = dict(recipe[1], axis="-Z", height_offset=12.)
+        normal = templates["1afo:Z"]
+        result = self.pack([entry], templates, limit=1)
+        flipped = result["templates"]["1afo:-Z"]
+        self.assertEqual((normal["radius"],normal["footprint_radius"]),
+                         (flipped["radius"],flipped["footprint_radius"]))
+        v = np.array(normal["vertices"])
+        # Recover the transform from matching vertices; a reflection would
+        # also reverse Z but would have determinant -1.
+        R = np.linalg.lstsq(v, flipped["vertices"], rcond=None)[0]
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-8)
+        self.assertAlmostEqual(np.linalg.det(R),1.)
+        np.testing.assert_allclose([0,0,1] @ R, [0,0,-1], atol=1e-8)
+        np.testing.assert_allclose(np.asarray(normal["normals"]) @ R, flipped["normals"], atol=1e-8)
+        g = result["groups"][0]
+        np.testing.assert_allclose(np.array(g["positions"])-g["midwall_positions"], 12*np.asarray(g["normals"]))
+        with patch("chimerax.core.fetch.fetch_file", side_effect=AssertionError("Unexpected refetch")):
+            root = restore_packing(self.model,json.loads(json.dumps(result)))
+            np.testing.assert_allclose(root.child_models()[0].vertices,flipped["vertices"],atol=1e-5)
+
+    def test_gap_penalty_and_safety_limits_on_both_leaflets(self):
+        recipe, templates = self.mixture()
+        recipe = [recipe[0],dict(recipe[1],amount=100.,height_offset=150.)]
+        for seed in (1,7,19):
+            result = self.pack(recipe,templates,seed=seed,limit=None)
+            beads = result["groups"][0]
+            scores = result["lipid_gap_scores"]
+            self.assertEqual({s["leaflet"] for s in scores},{"inner","outer"})
+            # The initial 100%-protein nominal disk reservation requests zero
+            # lipids, but the displaced proteins leave actual space for them.
+            self.assertEqual(sum(s["added"] for s in scores), len(beads["positions"]))
+            for s in scores:
+                self.assertGreater(s["free_before"],s["free_after"])
+                self.assertGreater(s["added"],0)
+            nearest = cKDTree(beads["positions"]).query(beads["positions"],k=2)[0][:,1]
+            self.assertGreaterEqual(nearest.min(), 2*beads["radius"])
+            self.assertLessEqual(result["placed_count"],result["particle_limit"])
+        sparse = self.pack(recipe,templates,limit=3)
+        self.assertLessEqual(sparse["placed_count"],3)
+        self.assertTrue(all(s["added"] == 0 for s in sparse["lipid_gap_scores"]))
 
     def test_dense_random_curved_surface_and_no_global_rows(self):
         model = buildmembrane_surface(session, "density", (0, 0, 0), (0, 0, 1), 600, 400, 40,
@@ -234,32 +346,30 @@ class RecipeTests(unittest.TestCase):
             restore_packing(self.model, json.loads(json.dumps(result)))
         self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"], recipe)
 
-    def test_height_is_post_packing_and_reversible_in_place(self):
+    def test_height_repacks_neighbors_at_final_pose_and_is_undoable(self):
         from src.membrane_height import edit_height
         recipe, templates = self.mixture()
         baseline = self.pack(recipe, templates)
         recipe[1]["height_offset"] = 18.
         result = self.pack(recipe, templates)
-        self.assertEqual(baseline["candidate_count"], result["candidate_count"])
         key = recipe[1]["key"]
-        for before, after in zip(baseline["groups"], result["groups"]):
-            if after["suffix"] == key:
-                self.assertTrue(after["positions"])
-                self.assertEqual(before["positions"], after["midwall_positions"])
-                self.assertEqual(before["spins"], after["spins"])
-            else:
-                self.assertEqual(before, after)
-        root = restore_packing(self.model, result)
-        drawings = root.child_models()
-        target = next(s for s in drawings if s._cb_ingredient_key == key)
-        other_places = [s.positions for s in drawings if s is not target]
+        self.assertNotEqual(baseline["groups"][0]["positions"],result["groups"][0]["positions"])
+        restore_packing(self.model, result)
         self.assertTrue(edit_height(self.tool, self.model, key, -4.5))
         self.assertFalse(edit_height(self.tool, self.model, key, -4.5))
-        self.assertEqual(root.child_models(), drawings)
+        recipe[1]["height_offset"] = -4.5
+        expected = self.pack(recipe,templates)
+        self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["groups"], expected["groups"])
         group = next(g for g in self.model._cb_membrane_state[PACKING_KEY]["groups"] if g["suffix"] == key)
         np.testing.assert_allclose(group["positions"], np.asarray(group["midwall_positions"])-4.5*np.asarray(group["normals"]))
-        np.testing.assert_allclose(target.positions.array()[:, :, 3], group["positions"], atol=1e-5)
-        self.assertTrue(all(a is b for a, b in zip(other_places, [s.positions for s in drawings if s is not target])))
+        from src.membrane_collision import ProteinMesh
+        template = templates[group["template_key"]]
+        mesh = ProteinMesh(template["vertices"],template["triangles"])
+        for matrix in instance_matrices(group["positions"],group["normals"],group["spins"]):
+            for bead in expected["groups"]:
+                if not bead["template_key"] and bead["positions"]:
+                    local = (np.asarray(bead["positions"])-matrix[:,3]) @ matrix[:,:3]
+                    self.assertTrue(mesh.clear(local,bead["radius"],.001*bead["radius"]).all())
         self.assertTrue(edit_height(self.tool, self.model, key, 0.))
         self.assertEqual(self.model._cb_membrane_state[PACKING_KEY], dict(baseline, guide_triangle_mask=None))
         self.tool._undo_last_action()
@@ -302,7 +412,8 @@ class RecipeTests(unittest.TestCase):
         self.assertTrue(edit_height(self.tool, self.model, "protein", -7.))
         group = self.model._cb_membrane_state[PACKING_KEY]["groups"][0]
         np.testing.assert_allclose(group["positions"], np.asarray(base)-7*np.asarray(group["normals"]))
-        np.testing.assert_allclose(root.child_models()[0].vertices, vertices, atol=1e-5)
+        new_root = next(r for r in self.model.child_models() if getattr(r,"_cb_membrane_cellpack",False))
+        np.testing.assert_allclose(new_root.child_models()[0].vertices, vertices, atol=1e-5)
         converted = cached_z_template(templates, "1afo")
         self.assertEqual(converted["axis"], "Z")
         np.testing.assert_allclose(converted["vertices"], original["vertices"], atol=1e-9)
@@ -477,13 +588,50 @@ class RecipeTests(unittest.TestCase):
                     dialog._advance()
             self.assertIn("SPARSE PREVIEW", dialog.status.text())
             self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"], recipe)
-            with patch("src.membrane_cellpack_ui.RecipePacker", side_effect=AssertionError("Repacked during height edit")):
-                dialog.rows[1]["height_offset"].setValue(5.)
-                self.assertEqual(self.model._cb_membrane_state[PACKING_KEY]["recipe"][1]["height_offset"], 5.)
-                dialog.rows[1]["height_offset"].setValue(-6.25)
+            with patch("src.membrane_cellpack_ui.fetch_protein", side_effect=AssertionError("Unexpected refetch")):
+                from Qt.QtCore import Qt
+                from Qt.QtWidgets import QApplication
+                import Qt as qt_binding
+                from importlib import import_module
+                binding = next(name for name in ("PyQt6", "PySide6", "PyQt5", "PySide2")
+                               if getattr(qt_binding, "using_" + name.lower()))
+                keys = import_module(binding + ".QtTest").QTest
+                previous = self.model._cb_membrane_state[PACKING_KEY]
+                history = len(tool._history_undo_stack)
+                dialog.show()
+                QApplication.setActiveWindow(dialog)
+                height = dialog.rows[1]["height_offset"]
+                height.setFocus()
+                height.lineEdit().selectAll()
+                keys.keyClicks(height.lineEdit(), "5.25")
+                keys.keyClick(height.lineEdit(), Qt.Key_Return)
+                dialog.seed.setFocus()
+                dialog.rows[1]["flip_z"].setChecked(True)
+                dialog.seed.setValue(17)
+                QApplication.processEvents()
+                self.assertIsNone(dialog.packer)
+                self.assertFalse(dialog.timer.isActive())
+                self.assertIs(self.model._cb_membrane_state[PACKING_KEY], previous)
+                self.assertEqual(len(tool._history_undo_stack), history)
+                dialog.run_button.click()
+                self.assertIsNotNone(dialog.packer, dialog.status.text())
+                dialog.cancel()
+                self.assertIs(self.model._cb_membrane_state[PACKING_KEY], previous)
+                self.assertEqual(len(tool._history_undo_stack), history)
+                self.assertEqual(height.value(), 5.25)
+                self.assertTrue(dialog.rows[1]["flip_z"].isChecked())
+                dialog.run_button.click()
+                while dialog.packer:
+                    dialog._advance()
+                result = self.model._cb_membrane_state[PACKING_KEY]
+                self.assertEqual(len(tool._history_undo_stack), history + 1)
+                self.assertEqual(result["seed"], 17)
+                self.assertEqual(result["recipe"][1]["height_offset"], 5.25)
+                self.assertIn("1afo:-Z", result["templates"])
             dialog.reject()
             dialog = MembraneCellpackDialog(tool, self.model)
-            self.assertEqual(dialog.rows[1]["height_offset"].value(), -6.25)
+            self.assertEqual(dialog.rows[1]["height_offset"].value(), 5.25)
+            self.assertTrue(dialog.rows[1]["flip_z"].isChecked())
             self.assertFalse(dialog.automatic_count.isChecked())
             self.assertEqual(dialog.count.value(), 150)
             dialog.automatic_count.setChecked(True)
