@@ -334,11 +334,11 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self._build_ui()
 
     def _build_ui(self):
+        from .main_layout import FieldColumn, scroll_page, section_tabs, workspace
         from Qt.QtWidgets import (
             QWidget,
             QVBoxLayout,
             QHBoxLayout,
-            QScrollArea,
             QGroupBox,
             QLabel,
             QAbstractSpinBox,
@@ -351,7 +351,6 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
             QLineEdit,
             QStackedWidget,
             QTabBar,
-            QTabWidget,
         )
         from Qt.QtGui import QDoubleValidator, QIntValidator
         from chimerax.ui import MainToolWindow
@@ -398,6 +397,8 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
 
         main = QWidget(parent)
         main_layout = QVBoxLayout(main)
+        main_layout.setContentsMargins(8, 6, 8, 8)
+        main_layout.setSpacing(6)
 
         top_row = QWidget(main)
         top_row_layout = QHBoxLayout(top_row)
@@ -413,29 +414,22 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         top_row_layout.addWidget(self.redo_action_btn)
         main_layout.addWidget(top_row)
 
-        sidebar_tabs = QTabWidget(main)
-        sidebar_tabs.setTabPosition(QTabWidget.West)
-        main_layout.addWidget(sidebar_tabs)
+        host, section_bar, pages = workspace(main)
+        main_layout.addWidget(host, 1)
+        build_fields = FieldColumn()
+        attach_fields = FieldColumn()
+        draw_fields = FieldColumn()
 
         build_page = QWidget(main)
         build_page_layout = QVBoxLayout(build_page)
         build_page_layout.setContentsMargins(0, 0, 0, 0)
 
-        panels = QTabWidget(build_page)
+        panels = section_tabs(build_page)
         build_page_layout.addWidget(panels)
-        sidebar_tabs.addTab(build_page, "Build")
 
         # Microtubules panel
         outer_box = QGroupBox("Microtubules", main)
         outer_layout = QVBoxLayout(outer_box)
-
-        def outer_row_spin(label, spin):
-            w = QWidget(main)
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(QLabel(label, w))
-            lay.addWidget(spin)
-            outer_layout.addWidget(w)
 
         self.angle_set = TypedOnlyDoubleSpinBox(main)
         self.angle_set.setRange(-360.0, 360.0)
@@ -447,54 +441,42 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self.length.setRange(0.0, 1e9)
         self.length.setDecimals(2)
         self.length.setValue(3000.0)
-        outer_row_spin("Length (\u00c5)", self.length)
+        build_fields.add(outer_layout, "Length (\u00c5)", self.length)
 
         self.n_doublet = TypedOnlySpinBox(main)
         self.n_doublet.setRange(1, 9)
         self.n_doublet.setValue(9)
-        outer_row_spin("No. of doublets", self.n_doublet)
+        build_fields.add(outer_layout, "No. of doublets", self.n_doublet)
 
         self.radius = TypedOnlyDoubleSpinBox(main)
         self.radius.setRange(0.0, 1e9)
         self.radius.setDecimals(2)
         self.radius.setValue(960.0)
-        outer_row_spin("Radius (\u00c5)", self.radius)
+        build_fields.add(outer_layout, "Radius (\u00c5)", self.radius)
 
         self.spacing = TypedOnlyDoubleSpinBox(main)
         self.spacing.setRange(0.0, 1e9)
         self.spacing.setDecimals(2)
         self.spacing.setValue(1000.0)
-        outer_row_spin("Periodicity (\u00c5)", self.spacing)
+        build_fields.add(outer_layout, "Periodicity (\u00c5)", self.spacing)
 
         self.outer_twist_per_layer = TypedOnlyDoubleSpinBox(main)
         self.outer_twist_per_layer.setRange(-360.0, 360.0)
         self.outer_twist_per_layer.setDecimals(2)
         self.outer_twist_per_layer.setValue(0.0)
-        outer_row_spin("Twist per layer (deg)", self.outer_twist_per_layer)
+        build_fields.add(outer_layout, "Twist per layer (deg)", self.outer_twist_per_layer)
 
         self.doublet_offset = TypedOnlyDoubleSpinBox(main)
         self.doublet_offset.setRange(-1e9, 1e9)
         self.doublet_offset.setDecimals(2)
         self.doublet_offset.setValue(0.0)
-        outer_row_spin("Z offset (\u00c5)", self.doublet_offset)
+        build_fields.add(outer_layout, "Z offset (\u00c5)", self.doublet_offset)
 
-        rand_row = QWidget(main)
-        rand_lay = QHBoxLayout(rand_row)
-        rand_lay.setContentsMargins(0, 0, 0, 0)
-        rand_lay.addWidget(QLabel("Random", rand_row))
-        self.random_enable = QCheckBox("Enable", rand_row)
-        rand_lay.addWidget(self.random_enable)
-        rand_lay.addStretch(1)
-        outer_layout.addWidget(rand_row)
-
-        cont_star_row = QWidget(main)
-        cont_star_lay = QHBoxLayout(cont_star_row)
-        cont_star_lay.setContentsMargins(0, 0, 0, 0)
-        cont_star_lay.addWidget(QLabel("Continue from STAR", cont_star_row))
-        self.continue_outer_star_model = RefreshingComboBox(self._refresh_model_selectors, cont_star_row)
+        self.random_enable = QCheckBox("Enable", outer_box)
+        build_fields.add(outer_layout, "Random", self.random_enable)
+        self.continue_outer_star_model = RefreshingComboBox(self._refresh_model_selectors, outer_box)
         self.continue_outer_star_model.addItem("None", None)
-        cont_star_lay.addWidget(self.continue_outer_star_model, 1)
-        outer_layout.addWidget(cont_star_row)
+        build_fields.add(outer_layout, "Continue from STAR", self.continue_outer_star_model)
 
         outer_tab = QWidget(main)
         outer_tab_layout = QVBoxLayout(outer_tab)
@@ -515,53 +497,40 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         outer_btn_lay.addWidget(substitute_outer_btn)
         outer_tab_layout.addWidget(outer_btn_row)
         outer_tab_layout.addStretch(1)
-        panels.addTab(outer_tab, "Microtubules")
+        panels.addTab(scroll_page(outer_tab), "Microtubules")
 
         # Central pair panel
         cent_box = QGroupBox("Central pair", main)
         cent_layout = QVBoxLayout(cent_box)
 
-        def cent_row_spin(label, spin):
-            w = QWidget(main)
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(QLabel(label, w))
-            lay.addWidget(spin)
-            cent_layout.addWidget(w)
-
         self.central_pair_length = TypedOnlyDoubleSpinBox(main)
         self.central_pair_length.setRange(0.0, 1e9)
         self.central_pair_length.setDecimals(2)
         self.central_pair_length.setValue(3000.0)
-        cent_row_spin("Length (\u00c5)", self.central_pair_length)
+        build_fields.add(cent_layout, "Length (\u00c5)", self.central_pair_length)
 
         self.central_pair_spacing = TypedOnlyDoubleSpinBox(main)
         self.central_pair_spacing.setRange(0.0, 1e9)
         self.central_pair_spacing.setDecimals(2)
         self.central_pair_spacing.setValue(333.0)
-        cent_row_spin("Periodicity (\u00c5)", self.central_pair_spacing)
+        build_fields.add(cent_layout, "Periodicity (\u00c5)", self.central_pair_spacing)
 
         self.central_pair_z_offset = TypedOnlyDoubleSpinBox(main)
         self.central_pair_z_offset.setRange(-1e9, 1e9)
         self.central_pair_z_offset.setDecimals(2)
         self.central_pair_z_offset.setValue(0.0)
-        cent_row_spin("Z offset (\u00c5)", self.central_pair_z_offset)
+        build_fields.add(cent_layout, "Z offset (\u00c5)", self.central_pair_z_offset)
 
-        cent_mode_row = QWidget(main)
-        cent_mode_lay = QHBoxLayout(cent_mode_row)
-        cent_mode_lay.setContentsMargins(0, 0, 0, 0)
-        cent_mode_lay.addWidget(QLabel("Central pair mode", cent_mode_row))
-        self.central_pair_mode = QComboBox(cent_mode_row)
+        self.central_pair_mode = QComboBox(cent_box)
         self.central_pair_mode.addItem("Single line", "singlet")
         self.central_pair_mode.addItem("C1 + C2 lines", "doublet")
-        cent_mode_lay.addWidget(self.central_pair_mode, 1)
-        cent_layout.addWidget(cent_mode_row)
+        build_fields.add(cent_layout, "Central pair mode", self.central_pair_mode)
 
         self.central_pair_c1c2_distance = TypedOnlyDoubleSpinBox(main)
         self.central_pair_c1c2_distance.setRange(0.0, 1e9)
         self.central_pair_c1c2_distance.setDecimals(2)
         self.central_pair_c1c2_distance.setValue(100.0)
-        cent_row_spin("C1/C2 distance (\u00c5)", self.central_pair_c1c2_distance)
+        build_fields.add(cent_layout, "C1/C2 distance (\u00c5)", self.central_pair_c1c2_distance)
 
         cent_tab = QWidget(main)
         cent_tab_layout = QVBoxLayout(cent_tab)
@@ -576,44 +545,35 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         cent_btn_lay.addWidget(build_cent_btn)
         cent_tab_layout.addWidget(cent_btn_row)
         cent_tab_layout.addStretch(1)
-        panels.addTab(cent_tab, "Central Pair")
+        panels.addTab(scroll_page(cent_tab), "Central Pair")
 
         # Membrane panel
         mem_box = QGroupBox("Membrane", main)
         mem_layout = QVBoxLayout(mem_box)
 
-        def mem_row_spin(label, spin):
-            w = QWidget(main)
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(QLabel(label, w))
-            lay.addWidget(spin)
-            mem_layout.addWidget(w)
-            return w
-
         self.membrane_length = TypedOnlyDoubleSpinBox(main)
         self.membrane_length.setRange(0.0, 1e9)
         self.membrane_length.setDecimals(2)
         self.membrane_length.setValue(3000.0)
-        mem_row_spin("Length (\u00c5)", self.membrane_length)
+        build_fields.add(mem_layout, "Length (\u00c5)", self.membrane_length)
 
         self.membrane_radius = TypedOnlyDoubleSpinBox(main)
         self.membrane_radius.setRange(0.0, 1e9)
         self.membrane_radius.setDecimals(2)
         self.membrane_radius.setValue(1350.0)
-        mem_row_spin("Radius (\u00c5)", self.membrane_radius)
+        build_fields.add(mem_layout, "Radius (\u00c5)", self.membrane_radius)
 
         self.membrane_thickness = TypedOnlyDoubleSpinBox(main)
         self.membrane_thickness.setRange(0.0, 1e9)
         self.membrane_thickness.setDecimals(2)
         self.membrane_thickness.setValue(40.0)
-        mem_row_spin("Thickness (\u00c5)", self.membrane_thickness)
+        build_fields.add(mem_layout, "Thickness (\u00c5)", self.membrane_thickness)
 
         self.membrane_offset = TypedOnlyDoubleSpinBox(main)
         self.membrane_offset.setRange(-1e9, 1e9)
         self.membrane_offset.setDecimals(2)
         self.membrane_offset.setValue(0.0)
-        mem_row_spin("Z offset (\u00c5)", self.membrane_offset)
+        build_fields.add(mem_layout, "Z offset (\u00c5)", self.membrane_offset)
 
         self.membrane_distortion = TypedOnlyDoubleSpinBox(main)
         self.membrane_distortion.setRange(0.0, 10.0)
@@ -624,23 +584,19 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
             "or the latest membrane if none is selected. Keeps the same random pattern."
         )
         self.membrane_distortion.valueChanged.connect(self._update_membrane_distortion)
-        mem_row_spin("Distortion level (0-10)", self.membrane_distortion)
+        build_fields.add(mem_layout, "Distortion level (0-10)", self.membrane_distortion)
 
-        membrane_tip_dome_row = QWidget(main)
-        membrane_tip_dome_lay = QHBoxLayout(membrane_tip_dome_row)
-        membrane_tip_dome_lay.setContentsMargins(0, 0, 0, 0)
-        self.membrane_tip_dome = QCheckBox("Tip dome cap", membrane_tip_dome_row)
+        self.membrane_tip_dome = QCheckBox("Enable", mem_box)
+        self.membrane_tip_dome.setAccessibleName("Tip dome cap")
         self.membrane_tip_dome.setChecked(False)
-        membrane_tip_dome_lay.addWidget(self.membrane_tip_dome)
-        membrane_tip_dome_lay.addStretch(1)
-        mem_layout.addWidget(membrane_tip_dome_row)
+        build_fields.add(mem_layout, "Tip dome cap", self.membrane_tip_dome)
 
         self.membrane_particle_receptors_pct = TypedOnlyDoubleSpinBox(main)
         self.membrane_particle_receptors_pct.setRange(0.0, 100.0)
         self.membrane_particle_receptors_pct.setDecimals(2)
         self.membrane_particle_receptors_pct.setSingleStep(1.0)
         self.membrane_particle_receptors_pct.setValue(8.0)
-        self._membrane_particle_receptors_pct_row = mem_row_spin(
+        self._membrane_particle_receptors_pct_row = build_fields.add(mem_layout,
             "Receptors (%)",
             self.membrane_particle_receptors_pct,
         )
@@ -651,7 +607,7 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self.membrane_particle_channels_pct.setDecimals(2)
         self.membrane_particle_channels_pct.setSingleStep(1.0)
         self.membrane_particle_channels_pct.setValue(7.0)
-        self._membrane_particle_channels_pct_row = mem_row_spin(
+        self._membrane_particle_channels_pct_row = build_fields.add(mem_layout,
             "Channels (%)",
             self.membrane_particle_channels_pct,
         )
@@ -662,7 +618,7 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self.membrane_particle_signaling_pct.setDecimals(2)
         self.membrane_particle_signaling_pct.setSingleStep(1.0)
         self.membrane_particle_signaling_pct.setValue(7.0)
-        self._membrane_particle_signaling_pct_row = mem_row_spin(
+        self._membrane_particle_signaling_pct_row = build_fields.add(mem_layout,
             "Signaling (%)",
             self.membrane_particle_signaling_pct,
         )
@@ -673,7 +629,7 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self.membrane_particle_scaffold_pct.setDecimals(2)
         self.membrane_particle_scaffold_pct.setSingleStep(1.0)
         self.membrane_particle_scaffold_pct.setValue(8.0)
-        self._membrane_particle_scaffold_pct_row = mem_row_spin(
+        self._membrane_particle_scaffold_pct_row = build_fields.add(mem_layout,
             "Scaffold (%)",
             self.membrane_particle_scaffold_pct,
         )
@@ -684,7 +640,7 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         self.membrane_particle_lipids_pct.setDecimals(2)
         self.membrane_particle_lipids_pct.setSingleStep(1.0)
         self.membrane_particle_lipids_pct.setValue(70.0)
-        self._membrane_particle_lipids_pct_row = mem_row_spin(
+        self._membrane_particle_lipids_pct_row = build_fields.add(mem_layout,
             "Lipids (%)",
             self.membrane_particle_lipids_pct,
         )
@@ -708,66 +664,39 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         mem_btn_lay.addWidget(cellpack_mem_btn)
         mem_tab_layout.addWidget(mem_btn_row)
         mem_tab_layout.addStretch(1)
-        panels.addTab(mem_tab, "Membrane")
+        panels.addTab(scroll_page(mem_tab), "Membrane")
 
         # IFT panel
         ift_box = QGroupBox("IFT placement", main)
         ift_layout = QVBoxLayout(ift_box)
 
-        def ift_row_spin(label, spin):
-            w = QWidget(main)
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(QLabel(label, w))
-            lay.addWidget(spin)
-            ift_layout.addWidget(w)
-            return w
-
-        def ift_row_edit(label, edit):
-            w = QWidget(main)
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(0, 0, 0, 0)
-            lay.addWidget(QLabel(label, w))
-            lay.addWidget(edit)
-            ift_layout.addWidget(w)
-
-        ift_mode_row = QWidget(main)
-        ift_mode_lay = QHBoxLayout(ift_mode_row)
-        ift_mode_lay.setContentsMargins(0, 0, 0, 0)
-        ift_mode_lay.addWidget(QLabel("IFT mode", ift_mode_row))
-        self.ift_mode = QComboBox(ift_mode_row)
+        self.ift_mode = QComboBox(ift_box)
         self.ift_mode.addItem("Train", "train")
         self.ift_mode.addItem("Pick STAR point", "pick")
-        ift_mode_lay.addWidget(self.ift_mode, 1)
-        ift_layout.addWidget(ift_mode_row)
+        build_fields.add(ift_layout, "IFT mode", self.ift_mode)
 
-        ift_type_row = QWidget(main)
-        ift_type_lay = QHBoxLayout(ift_type_row)
-        ift_type_lay.setContentsMargins(0, 0, 0, 0)
-        ift_type_lay.addWidget(QLabel("IFT type", ift_type_row))
-        self.ift_type = QComboBox(ift_type_row)
+        self.ift_type = QComboBox(ift_box)
         self.ift_type.addItem("Anterograde", "anterograde")
         self.ift_type.addItem("Retrograde", "retrograde")
-        ift_type_lay.addWidget(self.ift_type, 1)
-        ift_layout.addWidget(ift_type_row)
+        build_fields.add(ift_layout, "IFT type", self.ift_type)
 
         self.ift_distance = TypedOnlyDoubleSpinBox(main)
         self.ift_distance.setRange(-1e9, 1e9)
         self.ift_distance.setDecimals(2)
         self.ift_distance.setValue(1250.0)
-        ift_row_spin("Distance from STAR center (\u00c5)", self.ift_distance)
+        build_fields.add(ift_layout, "Distance from STAR center (\u00c5)", self.ift_distance)
 
         self.ift_anterograde_angle = TypedOnlyDoubleSpinBox(main)
         self.ift_anterograde_angle.setRange(-360.0, 360.0)
         self.ift_anterograde_angle.setDecimals(2)
         self.ift_anterograde_angle.setValue(-6.0)
-        self.ift_anterograde_angle_row = ift_row_spin("Anterograde angle (deg)", self.ift_anterograde_angle)
+        self.ift_anterograde_angle_row = build_fields.add(ift_layout, "Anterograde angle (deg)", self.ift_anterograde_angle)
 
         self.ift_retrograde_angle = TypedOnlyDoubleSpinBox(main)
         self.ift_retrograde_angle.setRange(-360.0, 360.0)
         self.ift_retrograde_angle.setDecimals(2)
         self.ift_retrograde_angle.setValue(-3.0)
-        self.ift_retrograde_angle_row = ift_row_spin("Retrograde angle (deg)", self.ift_retrograde_angle)
+        self.ift_retrograde_angle_row = build_fields.add(ift_layout, "Retrograde angle (deg)", self.ift_retrograde_angle)
         self.ift_type.currentIndexChanged.connect(self._update_ift_type_visibility)
 
         self.ift_mode_stack = QStackedWidget(main)
@@ -776,48 +705,40 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         train_layout = QVBoxLayout(train_page)
         train_layout.setContentsMargins(0, 0, 0, 0)
 
-        def train_row_widget(label, widget):
-            row = QWidget(train_page)
-            row_lay = QHBoxLayout(row)
-            row_lay.setContentsMargins(0, 0, 0, 0)
-            row_lay.addWidget(QLabel(label, row))
-            row_lay.addWidget(widget)
-            train_layout.addWidget(row)
-
         self.ift_train_star_model = RefreshingComboBox(self._refresh_model_selectors, train_page)
         self.ift_train_star_model.setMinimumContentsLength(24)
         self.ift_train_star_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        train_row_widget("Target STAR model", self.ift_train_star_model)
+        build_fields.add(train_layout, "Target STAR model", self.ift_train_star_model)
 
         self.ift_train_doublet = NumericLineEdit(train_page)
         self.ift_train_doublet.setPlaceholderText("required")
         self.ift_train_doublet.setValidator(QIntValidator(1, 10**9, self.ift_train_doublet))
         self.ift_train_doublet.setText("3")
-        train_row_widget("Microtubule number", self.ift_train_doublet)
+        build_fields.add(train_layout, "Microtubule number", self.ift_train_doublet)
 
         self.ift_train_angle = NumericLineEdit(train_page)
         self.ift_train_angle.setPlaceholderText("required")
         self.ift_train_angle.setValidator(QDoubleValidator(-1e9, 1e9, 6, self.ift_train_angle))
         self.ift_train_angle.setText("0")
-        train_row_widget("Angle (deg)", self.ift_train_angle)
+        build_fields.add(train_layout, "Angle (deg)", self.ift_train_angle)
 
         self.ift_train_offset = NumericLineEdit(train_page)
         self.ift_train_offset.setPlaceholderText("required")
         self.ift_train_offset.setValidator(QDoubleValidator(-1e9, 1e9, 6, self.ift_train_offset))
         self.ift_train_offset.setText("1500")
-        train_row_widget("Offset (\u00c5)", self.ift_train_offset)
+        build_fields.add(train_layout, "Offset (\u00c5)", self.ift_train_offset)
 
         self.ift_train_periodicity = NumericLineEdit(train_page)
         self.ift_train_periodicity.setPlaceholderText("required")
         self.ift_train_periodicity.setValidator(QDoubleValidator(0.0, 1e9, 6, self.ift_train_periodicity))
         self.ift_train_periodicity.setText("65")
-        train_row_widget("Periodicity (\u00c5)", self.ift_train_periodicity)
+        build_fields.add(train_layout, "Periodicity (\u00c5)", self.ift_train_periodicity)
 
         self.ift_train_repeat = NumericLineEdit(train_page)
         self.ift_train_repeat.setPlaceholderText("required")
         self.ift_train_repeat.setValidator(QIntValidator(1, 10**9, self.ift_train_repeat))
         self.ift_train_repeat.setText("10")
-        train_row_widget("Repeating number", self.ift_train_repeat)
+        build_fields.add(train_layout, "Repeating number", self.ift_train_repeat)
 
         train_btn_row = QWidget(train_page)
         train_btn_lay = QHBoxLayout(train_btn_row)
@@ -855,7 +776,7 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         ift_tab_layout.setContentsMargins(0, 0, 0, 0)
         ift_tab_layout.addWidget(ift_box)
         ift_tab_layout.addStretch(1)
-        panels.addTab(ift_tab, "IFT")
+        panels.addTab(scroll_page(ift_tab), "IFT")
 
         self.pixel_size = TypedOnlyDoubleSpinBox(main)
         self.pixel_size.setRange(1e-6, 1e9)
@@ -867,7 +788,6 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         session_page = QWidget(main)
         session_page_layout = QVBoxLayout(session_page)
         session_page_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_tabs.addTab(session_page, "Save/Load")
 
         btn_row = QWidget(session_page)
         btn_lay = QVBoxLayout(btn_row)
@@ -919,68 +839,45 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         attach_page = QWidget(main)
         attach_page_layout = QVBoxLayout(attach_page)
         attach_page_layout.setContentsMargins(0, 0, 0, 0)
-        sidebar_tabs.addTab(attach_page, "Attach")
 
-        attach_modes = QTabWidget(attach_page)
+        attach_modes = section_tabs(attach_page)
         attach_page_layout.addWidget(attach_modes)
 
         attach_controls_page = QWidget(attach_page)
         attach_controls_layout = QVBoxLayout(attach_controls_page)
         attach_controls_layout.setContentsMargins(0, 0, 0, 0)
-        attach_modes.addTab(attach_controls_page, "Attachment")
+        attach_modes.addTab(scroll_page(attach_controls_page), "Attachment")
 
         attach_select = QGroupBox("Attach by selected/open models", attach_controls_page)
         attach_select_lay = QVBoxLayout(attach_select)
 
-        star_row = QWidget(main)
-        star_lay = QHBoxLayout(star_row)
-        star_lay.setContentsMargins(0, 0, 0, 0)
-        star_lay.addWidget(QLabel("STAR model", star_row))
         self.sel_star_model = RefreshingComboBox(self._refresh_model_selectors, attach_select)
         self.sel_star_model.setMinimumContentsLength(24)
         self.sel_star_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.sel_star_model.currentIndexChanged.connect(self._on_attach_selector_changed)
-        star_lay.addWidget(self.sel_star_model, 1)
-        attach_select_lay.addWidget(star_row)
+        attach_fields.add(attach_select_lay, "STAR model", self.sel_star_model)
 
-        map_row = QWidget(main)
-        map_lay = QHBoxLayout(map_row)
-        map_lay.setContentsMargins(0, 0, 0, 0)
-        map_lay.addWidget(QLabel("Map model", map_row))
         self.sel_map_model = RefreshingComboBox(self._refresh_model_selectors, attach_select)
         self.sel_map_model.setMinimumContentsLength(24)
         self.sel_map_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.sel_map_model.currentIndexChanged.connect(self._on_attach_selector_changed)
-        map_lay.addWidget(self.sel_map_model, 1)
-        attach_select_lay.addWidget(map_row)
+        attach_fields.add(attach_select_lay, "Map model", self.sel_map_model)
 
-        attach_rot_row = QWidget(main)
-        attach_rot_lay = QHBoxLayout(attach_rot_row)
-        attach_rot_lay.setContentsMargins(0, 0, 0, 0)
-        attach_rot_lay.addWidget(QLabel("Attachment Z rotation (deg)", attach_rot_row))
         self.attach_line_rotation = TypedOnlyDoubleSpinBox(attach_select)
         self.attach_line_rotation.setRange(-360.0, 360.0)
         self.attach_line_rotation.setDecimals(2)
         self.attach_line_rotation.setSingleStep(1.0)
         self.attach_line_rotation.setValue(0.0)
         self.attach_line_rotation.valueChanged.connect(self._reattach_with_current_settings)
-        attach_rot_lay.addWidget(self.attach_line_rotation)
-        attach_rot_lay.addStretch(1)
-        attach_select_lay.addWidget(attach_rot_row)
+        attach_fields.add(attach_select_lay, "Attachment Z rotation (deg)", self.attach_line_rotation)
 
-        attach_y_row = QWidget(main)
-        attach_y_lay = QHBoxLayout(attach_y_row)
-        attach_y_lay.setContentsMargins(0, 0, 0, 0)
-        attach_y_lay.addWidget(QLabel("Attachment Y rotation (deg)", attach_y_row))
         self.attach_y_rotation = TypedOnlyDoubleSpinBox(attach_select)
         self.attach_y_rotation.setRange(-360.0, 360.0)
         self.attach_y_rotation.setDecimals(2)
         self.attach_y_rotation.setSingleStep(1.0)
         self.attach_y_rotation.setValue(0.0)
         self.attach_y_rotation.valueChanged.connect(self._reattach_with_current_settings)
-        attach_y_lay.addWidget(self.attach_y_rotation)
-        attach_y_lay.addStretch(1)
-        attach_select_lay.addWidget(attach_y_row)
+        attach_fields.add(attach_select_lay, "Attachment Y rotation (deg)", self.attach_y_rotation)
 
         attach_fixed_row = QWidget(main)
         attach_fixed_lay = QHBoxLayout(attach_fixed_row)
@@ -992,19 +889,15 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         attach_fixed_lay.addStretch(1)
         attach_select_lay.addWidget(attach_fixed_row)
 
-        attach_fixed_map_row = QWidget(main)
-        attach_fixed_map_lay = QHBoxLayout(attach_fixed_map_row)
-        attach_fixed_map_lay.setContentsMargins(0, 0, 0, 0)
-        self.attach_fixed_center_read_btn = QPushButton("Read center coordinate from map", attach_fixed_map_row)
-        self.attach_fixed_center_read_btn.setEnabled(False)
-        self.attach_fixed_center_read_btn.clicked.connect(self._read_fixed_center_from_map)
-        attach_fixed_map_lay.addWidget(self.attach_fixed_center_read_btn)
-        self.attach_fixed_center_map = RefreshingComboBox(self._refresh_fixed_center_map_selector, attach_fixed_map_row)
+        self.attach_fixed_center_map = RefreshingComboBox(self._refresh_fixed_center_map_selector, attach_select)
         self.attach_fixed_center_map.setMinimumContentsLength(18)
         self.attach_fixed_center_map.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.attach_fixed_center_map.setEnabled(False)
-        attach_fixed_map_lay.addWidget(self.attach_fixed_center_map, 1)
-        attach_select_lay.addWidget(attach_fixed_map_row)
+        attach_fields.add(attach_select_lay, "Center source map", self.attach_fixed_center_map)
+        self.attach_fixed_center_read_btn = QPushButton("Read center coordinate from map", attach_select)
+        self.attach_fixed_center_read_btn.setEnabled(False)
+        self.attach_fixed_center_read_btn.clicked.connect(self._read_fixed_center_from_map)
+        attach_select_lay.addWidget(self.attach_fixed_center_read_btn)
 
         attach_fixed_xyz_row = QWidget(main)
         attach_fixed_xyz_lay = QHBoxLayout(attach_fixed_xyz_row)
@@ -1037,74 +930,46 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         marker_page = QWidget(attach_page)
         marker_page_layout = QVBoxLayout(marker_page)
         marker_page_layout.setContentsMargins(0, 0, 0, 0)
-        attach_modes.addTab(marker_page, "Geometric drawing")
+        attach_modes.addTab(scroll_page(marker_page), "Geometric drawing")
 
         draw_box = QGroupBox("Geometric drawing", marker_page)
         draw_layout = QVBoxLayout(draw_box)
 
         self._geometric_draw_mode_order = ["point", "sphere", "cylinder", "curve", "line"]
-        draw_mode_row = QWidget(marker_page)
-        draw_mode_lay = QHBoxLayout(draw_mode_row)
-        draw_mode_lay.setContentsMargins(0, 0, 0, 0)
-        draw_mode_lay.addWidget(QLabel("Draw type", draw_mode_row))
-        self.geometric_draw_mode_bar = QTabBar(draw_mode_row)
+        self.geometric_draw_mode_bar = QTabBar(draw_box)
         self.geometric_draw_mode_bar.setExpanding(False)
         for label in ("Point", "Sphere", "Cylinder", "Curve", "Line"):
             self.geometric_draw_mode_bar.addTab(label)
         self.geometric_draw_mode_bar.currentChanged.connect(self._on_geometric_draw_mode_changed)
-        draw_mode_lay.addWidget(self.geometric_draw_mode_bar, 1)
-        draw_layout.addWidget(draw_mode_row)
+        draw_fields.add(draw_layout, "Draw type", self.geometric_draw_mode_bar)
 
-        marker_count_row = QWidget(marker_page)
-        marker_count_lay = QHBoxLayout(marker_count_row)
-        marker_count_lay.setContentsMargins(0, 0, 0, 0)
-        marker_count_lay.addWidget(QLabel("No. of markers", marker_count_row))
-        self.marker_path_count = TypedOnlySpinBox(marker_count_row)
+        self.marker_path_count = TypedOnlySpinBox(draw_box)
         self.marker_path_count.setRange(2, 1000)
         self.marker_path_count.setValue(4)
-        marker_count_lay.addWidget(self.marker_path_count)
-        draw_layout.addWidget(marker_count_row)
-        self._geometric_draw_count_row = marker_count_row
+        self._geometric_draw_count_row = draw_fields.add(draw_layout, "No. of markers", self.marker_path_count)
 
-        marker_target_row = QWidget(marker_page)
-        marker_target_lay = QHBoxLayout(marker_target_row)
-        marker_target_lay.setContentsMargins(0, 0, 0, 0)
-        marker_target_lay.addWidget(QLabel("Draw on model", marker_target_row))
-        self.marker_target_model = RefreshingComboBox(self._refresh_model_selectors, marker_target_row)
+        self.marker_target_model = RefreshingComboBox(self._refresh_model_selectors, draw_box)
         self.marker_target_model.setMinimumContentsLength(24)
         self.marker_target_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.marker_target_model.currentIndexChanged.connect(self._on_marker_target_model_changed)
-        marker_target_lay.addWidget(self.marker_target_model, 1)
-        draw_layout.addWidget(marker_target_row)
+        draw_fields.add(draw_layout, "Draw on model", self.marker_target_model)
 
         self.marker_path_mode = QComboBox(marker_page)
         self.marker_path_mode.addItem("Curve", "curve")
         self.marker_path_mode.addItem("Line", "line")
         self.marker_path_mode.hide()
 
-        draw_radius_row = QWidget(marker_page)
-        draw_radius_lay = QHBoxLayout(draw_radius_row)
-        draw_radius_lay.setContentsMargins(0, 0, 0, 0)
-        draw_radius_lay.addWidget(QLabel("Primitive radius", draw_radius_row))
-        self.draw_marker_radius = TypedOnlyDoubleSpinBox(draw_radius_row)
+        self.draw_marker_radius = TypedOnlyDoubleSpinBox(draw_box)
         self.draw_marker_radius.setRange(0.1, 1e9)
         self.draw_marker_radius.setDecimals(2)
         self.draw_marker_radius.setValue(12.0)
-        draw_radius_lay.addWidget(self.draw_marker_radius)
-        draw_layout.addWidget(draw_radius_row)
-        self._geometric_draw_primitive_radius_row = draw_radius_row
+        self._geometric_draw_primitive_radius_row = draw_fields.add(draw_layout, "Primitive radius", self.draw_marker_radius)
 
-        marker_radius_row = QWidget(marker_page)
-        marker_radius_lay = QHBoxLayout(marker_radius_row)
-        marker_radius_lay.setContentsMargins(0, 0, 0, 0)
-        marker_radius_lay.addWidget(QLabel("Tube radius", marker_radius_row))
-        self.marker_path_radius = TypedOnlyDoubleSpinBox(marker_radius_row)
+        self.marker_path_radius = TypedOnlyDoubleSpinBox(draw_box)
         self.marker_path_radius.setRange(0.1, 1e9)
         self.marker_path_radius.setDecimals(2)
         self.marker_path_radius.setValue(20.0)
-        marker_radius_lay.addWidget(self.marker_path_radius)
-        draw_layout.addWidget(marker_radius_row)
-        self._geometric_draw_tube_radius_row = marker_radius_row
+        self._geometric_draw_tube_radius_row = draw_fields.add(draw_layout, "Tube radius", self.marker_path_radius)
 
         draw_btn_row = QWidget(marker_page)
         draw_btn_lay = QHBoxLayout(draw_btn_row)
@@ -1118,16 +983,11 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         marker_apply_row = QWidget(marker_page)
         marker_apply_lay = QVBoxLayout(marker_apply_row)
         marker_apply_lay.setContentsMargins(0, 0, 0, 0)
-        marker_apply_select_row = QWidget(marker_apply_row)
-        marker_apply_select_lay = QHBoxLayout(marker_apply_select_row)
-        marker_apply_select_lay.setContentsMargins(0, 0, 0, 0)
-        marker_apply_select_lay.addWidget(QLabel("Drawing model", marker_apply_select_row))
-        self.geometric_draw_model = RefreshingComboBox(self._refresh_model_selectors, marker_apply_select_row)
+        self.geometric_draw_model = RefreshingComboBox(self._refresh_model_selectors, draw_box)
         self.geometric_draw_model.setMinimumContentsLength(18)
         self.geometric_draw_model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.geometric_draw_model.currentIndexChanged.connect(self._update_marker_path_buttons)
-        marker_apply_select_lay.addWidget(self.geometric_draw_model, 1)
-        marker_apply_lay.addWidget(marker_apply_select_row)
+        draw_fields.add(marker_apply_lay, "Drawing model", self.geometric_draw_model)
         self.geometric_draw_save_glb_btn = QPushButton("Save drawing as GLB", marker_apply_row)
         self.geometric_draw_save_glb_btn.clicked.connect(self._save_selected_geometric_drawing_glb)
         marker_apply_lay.addWidget(self.geometric_draw_save_glb_btn)
@@ -1199,11 +1059,11 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
 
         tweak_box.hide()
 
-        scroll = QScrollArea(parent)
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(main)
+        for title, page in (("Build", build_page), ("Attach", attach_page), ("Save/Load", scroll_page(session_page))):
+            pages.addWidget(page)
+            section_bar.addTab(title)
         self.models_browser = None
-        parent.layout().addWidget(scroll)
+        parent.layout().addWidget(main)
 
         self.tool_window.manage(placement=None)
         self.tool_window.shown = True
@@ -1215,16 +1075,6 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
             dw.setWindowFlag(Qt.WindowStaysOnTopHint, False)
             dw.resize(600, 450)
             dw.show()
-        except Exception:
-            pass
-        try:
-            tab_bar = sidebar_tabs.tabBar()
-            attach_index = sidebar_tabs.indexOf(attach_page)
-            if attach_index >= 0:
-                tab_bar.moveTab(attach_index, 1)
-            session_index = sidebar_tabs.indexOf(session_page)
-            if session_index >= 0:
-                tab_bar.moveTab(session_index, 2)
         except Exception:
             pass
         self._refresh_model_selectors()

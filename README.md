@@ -23,6 +23,9 @@ The main working UI is organized into three sidebar sections:
 - `Attach`
 - `Save/Load`
 
+The left navigation stays in place when a form scrolls. The selected section
+opens inside a single outlined panel, with related fields aligned in two columns.
+
 Build tools currently cover:
 
 - `Microtubules`

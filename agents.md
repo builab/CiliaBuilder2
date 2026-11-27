@@ -142,6 +142,7 @@ Important:
 - inside the `Attach` page there is now a top tab bar that switches between:
   - `Attachment`
   - `Geometric drawing`
+- Main window layout: keep the west Build / Attach / Save/Load rail outside the closed outline of the page stack. Top section tabs retain native selection styling without painting a second pane. Only the active form scrolls, not the toolbar, rail or outline. In `src/main_layout.py`, each field column measures its labels using the current font; keep hideable labels and controls in the same row. Long model names must not force the Build forms to scroll horizontally at the default size. GUI regression: `runscript tests/verify_main_layout.py` at compact and expanded sizes, including the drawn left edge.
 - the floating window default startup size is currently a little wider than before at about `540 x 450`
 - the main CiliaBuilder window should not force itself to stay above every other window
   - temporary dialogs such as filament substitution can sit above it normally
