@@ -73,7 +73,7 @@ class Metal:
     def prepare(self, nodes, vertices):
         self.inputs = [self.own(self.send(self.dev, "newBufferWithBytes:length:options:", P,
                                          (P,U,U), arr.ctypes.data, arr.nbytes, 0)) for arr in (nodes, vertices)]
-        for size in (16*self.batch, 4*self.batch):
+        for size in (getattr(self, "query_bytes", 16)*self.batch, 4*self.batch):
             self.inputs.append(self.own(self.send(self.dev, "newBufferWithLength:options:", P, (U,U), size, 0)))
         self.pin, self.pout = [self.send(b, "contents") for b in self.inputs[2:]]
         if not self.pin or not self.pout:

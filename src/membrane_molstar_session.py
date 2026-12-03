@@ -74,7 +74,7 @@ def _matrix_blocks(group, scene, molecular):
         yield matrices.transpose(0, 2, 1).reshape((-1, 16))
 
 
-def write_session_state(archive, label, entities):
+def write_session_state(archive, label, entities, *, assembly=False):
     """Write Mol*'s native state/asset index; entity meshes are already embedded."""
     def node(parent, transformer, params, ref, **extra):
         return dict(parent=parent, transformer=transformer, params=params, ref=ref,
@@ -97,10 +97,11 @@ def write_session_state(archive, label, entities):
                  prefix + "-shape"),
             node(prefix + "-shape", "ms-plugin.shape-representation-3d", {
                 "quality": "custom", "instanceGranularity": True, "renderMerged": False,
-                "doubleSided": True, "ignoreLight": False, "alpha": 1,
+                "doubleSided": True, "ignoreLight": False, "alpha": entity.get("alpha", 1),
                 "clip": {"variant": "instance", "objects": []},
-                "coloring": {"name": "uniform", "params": {"color":
-                    int(entity["color"][0]) << 16 | int(entity["color"][1]) << 8 | int(entity["color"][2])}},
+                "coloring": ({"name": "vertex", "params": {k: k for k in ("red", "green", "blue")}}
+                             if entity.get("vertex_colors") else {"name": "uniform", "params": {"color":
+                    int(entity["color"][0]) << 16 | int(entity["color"][1]) << 8 | int(entity["color"][2])}}),
                 "grouping": {"name": "none", "params": {}},
             }, prefix + "-repr"),
         ])
@@ -113,16 +114,21 @@ def write_session_state(archive, label, entities):
                          camera=dict(focus=dict(targets=[{}]), transitionStyle="instant")))],
                  ciliabuilder=dict(schema="membrane_molx_v1", particle_count=total,
                                    ingredient_count=len(entities), units="angstrom"))
+    if assembly:
+        state["ciliabuilder"] = dict(schema="assembly_molx_v1", instance_count=total,
+                                     mesh_groups=len(entities), units="angstrom")
     with archive.open("state.json", "w") as raw, io.TextIOWrapper(raw, encoding="ascii", newline="\n") as stream:
         _write_json(stream, state)
     archive.writestr("assets.json", json.dumps(assets, ensure_ascii=True, allow_nan=False))
     archive.writestr("README.txt", (
         "Native Mol* Viewer session. Open https://molstar.org/viewer/ and drop this .molx onto the viewer,\n"
         "or use Plugin State > Open. Do not unzip or import individual asset meshes.\n"
-        f"Contains {total:,} particles in {len(entities)} ingredient groups.\n"
+        + (f"Contains {total:,} displayed mesh instances in {len(entities)} groups.\n" if assembly else
+           f"Contains {total:,} particles in {len(entities)} ingredient groups.\n") +
         "Each mesh is embedded once, with all world-space Mat4 instance transforms in state.json.\n"
         "Surface meshes, not atom-selectable structures. No source fetching or repacking.\n"
-        "Scene clipping, transparency and the ChimeraX camera are not transferred; the scene is fitted on load.\n"
+        + ("Scene clipping, per-vertex opacity and the ChimeraX camera are not transferred; the scene is fitted on load.\n"
+           if assembly else "Scene clipping, transparency and the ChimeraX camera are not transferred; the scene is fitted on load.\n") +
         "Uses Mol* 5.13 core session transforms; future viewer session formats may change.\n"
         "Independent cellPACK-inspired implementation; Johnson et al. (2015), doi:10.1038/nmeth.3204.\n"
     ))

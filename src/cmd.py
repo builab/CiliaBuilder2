@@ -599,6 +599,9 @@ def buildmembrane_surface(
         # A regenerated shape invalidates its old surface packing; history can restore it.
         from .membrane_cellpack import clear_packing
         clear_packing(surface)
+    if existing_surface is not None and surface._cb_membrane_state.get("annular_packing"):
+        from .annular_packing import clear_packing as clear_filler
+        clear_filler(surface)
     if existing_surface is None:
         try:
             surface.color = color

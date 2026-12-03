@@ -15,14 +15,15 @@ from scipy.spatial import cKDTree
 
 from .membrane_cellpack import (ENGINE, MAX_FILL_PARTICLES, MAX_RECIPE_PARTICLES, MAX_PROTEIN_TRIANGLES,
                                SurfacePacker, mesh_digest)
-from .membrane_lattice import conflict_graph
+from .packing_pairs import PairContacts
+from .membrane_gaps import projected_area
 from .membrane_detail import budget_meshes
 from .membrane_collision import ProteinMesh, outside_protein_meshes
 from .membrane_gpu import CollisionDevice
-from .membrane_protein import cached_z_template, instance_matrices, validate_pdb_id, validate_protein
+from .membrane_protein import cached_z_template, instance_matrices, protein_identity, validate_protein
 from .membrane_height import MAX_HEIGHT_OFFSET
-from .membrane_molecule import (AtomSpheres, atom_positions, ingredient_source, lipid_key,
-                               molecular_conflicts, molecular_lipid, validate_template)
+from .membrane_molecule import (atom_positions, ingredient_source, lipid_key,
+                               molecular_lipid, validate_template)
 
 MAX_BATCH = 8192
 MAX_ROUNDS = 240
@@ -64,13 +65,13 @@ def validate_recipe(recipe):
             raise ValueError("Height offset is a signed distance for membrane proteins only (up to 10,000 A).")
         source = ingredient_source(entry)
         if source not in (("bead", "pdb", "file") if kind == "lipid" else
-                          ("pdb",) if kind == "protein" else ("bead",)):
-            raise ValueError("Invalid ingredient source; lipids support beads, PDB IDs or local files.")
+                          ("pdb", "file") if kind == "protein" else ("bead",)):
+            raise ValueError("Invalid source for this ingredient type.")
         if entry["enabled"] and amount > 0:
             if molecular_lipid(entry):
                 lipid_key(entry)
             if kind == "protein":
-                validate_pdb_id(entry.get("pdb_id", ""))
+                protein_identity(entry)
                 if entry["region"] != "outer":
                     raise ValueError("Membrane proteins use the outer leaflet normal.")
                 total_protein += amount
@@ -85,7 +86,7 @@ def validate_recipe(recipe):
 def template_key(entry):
     if molecular_lipid(entry):
         return lipid_key(entry)
-    return validate_pdb_id(entry["pdb_id"]) + ":" + entry["axis"]
+    return protein_identity(entry) + ":" + entry["axis"]
 
 
 class MeshLeaflet:
@@ -209,7 +210,7 @@ class RecipePacker:
                 key = template_key(entry)
                 template = (templates or {}).get(key)
                 if template is None and entry["kind"] == "protein":
-                    template = cached_z_template(templates or {}, entry["pdb_id"], entry["axis"])
+                    template = cached_z_template(templates or {}, entry.get("pdb_id", ""), entry["axis"], entry=entry)
                 validate_template(template)
                 if template_key(template) != key:
                     raise ValueError("Molecular template does not match its source and axis.")
@@ -254,7 +255,7 @@ class RecipePacker:
                     quotas.append([index, region, quota])
                     if entry["kind"] == "lipid":
                         self.lipid_tasks[index, region] = int(.90*self.leaflets[region].area
-                            * entry["amount"]/weight/(math.pi*(protein["footprint_radius"] if protein else radius)**2))
+                            * entry["amount"]/weight/projected_area(protein, radius))
         total = sum(q[2] for q in quotas)
         self.area_target = total
         if self.automatic_budget and total > MAX_RECIPE_PARTICLES:
@@ -275,11 +276,13 @@ class RecipePacker:
                 counts[i] += 1
             for task, count in zip(quotas, counts):
                 task[2] = int(count)
-        self.display_meshes, triangle_count = budget_meshes(self.groups, self.templates, quotas, MAX_PROTEIN_TRIANGLES)
+        self._display_padding = {}
+        self.display_meshes, triangle_count = budget_meshes(self.groups, self.templates, quotas,
+                                                           MAX_PROTEIN_TRIANGLES, self._display_padding)
         self.render_limited = triangle_count > MAX_PROTEIN_TRIANGLES
         if self.render_limited:
             for task in quotas:
-                if self.groups[task[0]]["template_key"]:
+                if self.groups[task[0]]["role"] == "protein":
                     task[2] = task[2] * MAX_PROTEIN_TRIANGLES // triangle_count
         for i, region, quota in quotas:
             self.groups[i]["requested_count"] += quota
@@ -294,62 +297,74 @@ class RecipePacker:
         self._sites = [GrowingSites(g["requested_count"]) for g in self.groups]
         self._protein_boxes = {}
         self._protein_meshes = {}
-        self._lipid_atoms = {}
         self.device = CollisionDevice()
+        self.pairs = PairContacts(self.device, self.groups, self.templates)
+        self._lipid_atoms = self.pairs.saved
+        from .packing_obstacles import SceneObstacles
+        self._model = model
+        self.obstacles = SceneObstacles(model)
         self.done, self._cancelled = False, False
         self._work = self._pack()
 
     def _clear(self, points, radius, group, normals=None, spins=None):
-        if group.get("role") == "lipid" and group["template_key"]:
-            template = self.templates[group["template_key"]]
-            radii = np.asarray(template["atom_radii"])
-            keep = np.ones(len(points), bool)
-            block = max(1, 8192//len(radii))
-            for start in range(0, len(points), block):
-                atoms = atom_positions(template, points[start:start+block], normals[start:start+block], spins[start:start+block])
-                allowed = np.ones(atoms.shape[:2], bool)
-                for r in np.unique(radii):
-                    mask = radii == r
-                    allowed[:, mask] = self._clear(atoms[:, mask].reshape((-1, 3)), r,
-                                                   {"template_key": None}).reshape((len(atoms), -1))
-                keep[start:start+block] = allowed.all(1)
-            return keep
-        keep = np.ones(len(points), bool)
-        proteins = []
+        template = self.templates.get(group["template_key"], {})
+        frames = self.pairs.frames(group, points, normals, spins)
+        keep = np.ones(len(points),bool)
+        meshes = []
         for other, sites in zip(self.groups, self._sites):
             if not sites.count:
                 continue
-            if other["role"] == "lipid" and other["template_key"]:
-                cached = self._lipid_atoms.get(other["suffix"])
-                if cached is None or cached[0] != sites.count:
-                    template = self.templates[other["template_key"]]
-                    atoms = atom_positions(template, other["positions"], other["normals"], other["spins"])
-                    cached = (sites.count, AtomSpheres(atoms.reshape((-1, 3)),
-                                                    np.tile(template["atom_radii"], sites.count)))
-                    self._lipid_atoms[other["suffix"]] = cached
-                keep[keep] &= cached[1].clear(points[keep], radius)
-            elif other["template_key"] and not group["template_key"]:
-                cached = self._protein_boxes.get(other["suffix"])
-                if cached is None or cached[0] != sites.count:
-                    key = other["template_key"]
-                    if key not in self._protein_meshes:
-                        template = self.templates[key]
-                        self._protein_meshes[key] = ProteinMesh(template["vertices"], template["triangles"])
-                    rotations = instance_matrices(other["positions"], other["normals"], other["spins"])[:, :, :3]
-                    cached = (sites.count, cKDTree(sites.points[:sites.count]), rotations,
-                              self._protein_meshes[key])
-                    self._protein_boxes[other["suffix"]] = cached
-                _, tree, rotations, mesh = cached
-                if self.device.mode == "cpu" or (self.device.attempted and self.device.driver is None):
-                    keep[keep] &= outside_protein_meshes(points[keep], tree, rotations, mesh,
-                                                         other["radius"], radius, .001*radius)
-                else:
-                    proteins.append((tree, rotations, mesh, other["radius"]))
+            if (other["role"] == "protein" and group["role"] != "protein" and
+                    self.templates[other["template_key"]].get("template_kind") != "ingredient-mesh"):
+                meshes.append((other, sites))
+            elif keep.any():
+                keep[keep] &= self.pairs.against(group, points[keep], frames[keep], other, sites)
+        if not keep.any() or not (meshes or self.obstacles.groups):
+            return keep
+        if template.get("template_kind") == "lipid-molecule":
+            radii = np.asarray(template["atom_radii"])
+            block = max(1, 8192//len(radii))
+            ids = np.flatnonzero(keep)
+            for start in range(0, len(ids), block):
+                idx = ids[start:start+block]
+                atoms = atom_positions(template, points[idx], normals[idx], spins[idx])
+                allowed = np.ones(atoms.shape[:2], bool)
+                for r in np.unique(radii):
+                    mask = radii == r
+                    allowed[:, mask] = self._external_clear(atoms[:, mask].reshape((-1, 3)), r,
+                                                          meshes).reshape((len(atoms), -1))
+                keep[idx] = allowed.all(1)
+            return keep
+        sphere = self.pairs.shapes[group["suffix"]][0]
+        keep[keep] &= self._external_clear(points[keep]+frames[keep]@sphere[:3], sphere[3], meshes)
+        return keep
+
+    def _external_clear(self, points, radius, meshes):
+        keep = self.obstacles.clear(points, radius)
+        proteins = {}
+        for other, sites in meshes:
+            cached = self._protein_boxes.get(other["suffix"])
+            if cached is None or cached[0] != sites.count:
+                key = other["template_key"]
+                if key not in self._protein_meshes:
+                    template = self.templates[key]
+                    self._protein_meshes[key] = ProteinMesh(template["vertices"], template["triangles"])
+                rotations = instance_matrices(other["positions"], other["normals"], other["spins"])[:, :, :3]
+                cached = (sites.count, cKDTree(sites.points[:sites.count]), rotations,
+                          self._protein_meshes[key])
+                self._protein_boxes[other["suffix"]] = cached
+            _, tree, rotations, mesh = cached
+            checked_radius = radius + self._display_padding.get(other["template_key"], 0.)
+            if self.device.mode == "cpu" or (self.device.attempted and self.device.driver is None):
+                keep[keep] &= outside_protein_meshes(points[keep], tree, rotations, mesh,
+                                                     other["radius"], checked_radius, .001*checked_radius)
             else:
-                distance, _ = sites.query(points)
-                keep &= distance >= radius+other["radius"]+.001*min(radius, other["radius"])
-        if proteins and keep.any():
-            keep[keep] &= self.device.clear(points[keep], proteins, radius)
+                proteins.setdefault(checked_radius, []).append((tree, rotations, mesh, other["radius"]))
+        if proteins and not self.device.attempted:
+            self.device.open(list(self._protein_meshes.values()))
+        for checked_radius, nearby in proteins.items():
+            if keep.any():
+                keep[keep] &= self.device.clear(points[keep], nearby, checked_radius)
         return keep
 
     def _contacts(self, points, normals, radius, leaflet, visits, radii=None, tree=None):
@@ -509,8 +524,14 @@ class RecipePacker:
                     probe_pending = False
                 if is_protein:
                     samples = min(MAX_BATCH, max(256, 2*(quota-accepted)))
-                points, normals = leaflet.sample(self.rng, samples)
-                if accepted and not is_protein:
+                dense = bool(molecule and self.automatic_budget)
+                if dense:
+                    samples = min(4096, max(128, quota))
+                points, normals = leaflet.sample(self.rng, samples, stratified=dense)
+                if dense:
+                    order = self.rng.permutation(samples)
+                    points, normals = points[order], normals[order]
+                if accepted and not is_protein and not dense:
                     if self.mixed_beads:
                         shared = [(s, r) for (i, side), (s, r) in self._bead_sites.items()
                                   if side == region and s.count]
@@ -533,9 +554,7 @@ class RecipePacker:
                 # and new seeds. This is a proximity bias, never a row/lattice order.
                 if molecule:
                     spins = spins[keep]
-                    offsets, neighbors = molecular_conflicts(molecule, points, normals, spins)
-                else:
-                    offsets, neighbors = conflict_graph(points, 2*radius+.001*radius)
+                offsets, neighbors = self.pairs.graph(group, points, normals, spins)
                 blocked, chosen = np.zeros(len(points), bool), []
                 for candidate in range(len(points)):
                     if not blocked[candidate]:
@@ -571,8 +590,10 @@ class RecipePacker:
             except StopIteration:
                 self.done = True
                 self.device.close()
+                self.pairs.close()
             except Exception:
                 self.device.close()
+                self.pairs.close()
                 raise
         return self.done
 
@@ -580,6 +601,7 @@ class RecipePacker:
         self._cancelled = True
         self._work.close()
         self.device.close()
+        self.pairs.close()
         self._bead_sites.clear()
         self._sites.clear()
         self._protein_boxes.clear()
@@ -589,6 +611,7 @@ class RecipePacker:
     def result(self):
         if self._cancelled or not self.done:
             raise ValueError("Packing has not finished or was cancelled.")
+        self.obstacles.check_current(self._model)
         if not self.placed:
             raise ValueError("No particles fitted. Reduce sizes or protein coverage.")
         version = 7 if any(molecular_lipid(e) for e in self.recipe) else 6
@@ -652,7 +675,8 @@ def validate_recipe_result(result):
                     raise ValueError("Invalid protein drawing geometry.")
                 protein = dict(protein, **mesh)
                 validate_protein(protein)
-            triangles += len(group["positions"])*len(protein["triangles"])
+            if entry["kind"] == "protein":
+                triangles += len(group["positions"])*len(protein["triangles"])
         elif key is not None or abs(group["radius"]-entry["radius"]) > 1e-5:
             raise ValueError("Invalid bead template/radius.")
     if set(templates) != used or triangles > MAX_PROTEIN_TRIANGLES:

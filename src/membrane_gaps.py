@@ -2,9 +2,23 @@
 
 import numpy as np
 
-from .membrane_cellpack import MAX_PROTEIN_TRIANGLES, MAX_RECIPE_PARTICLES
-from .membrane_lattice import conflict_graph
-from .membrane_molecule import molecular_conflicts
+from .membrane_cellpack import MAX_RECIPE_PARTICLES
+
+
+def projected_area(template, radius):
+    # Budget only: an irregular molecule leaves usable space inside its
+    # enclosing disk. Actual acceptance always tests rotated 3-D contacts.
+    if not template:
+        return np.pi*radius**2
+    r = template["footprint_radius"]
+    if template.get("template_kind") != "lipid-molecule":
+        return np.pi*r*r
+    step = 2*r/96
+    grid = (np.arange(96)+.5)*step-r
+    occupied = np.zeros((96,96),bool)
+    for (x,y,_),a in zip(template["atom_coords"],template["atom_radii"]):
+        occupied |= (grid[:,None]-x)**2+(grid-y)**2 <= a*a
+    return min(np.pi*r*r, max(1,occupied.sum())*step**2)
 
 
 def _poses(packer, task, seed, count):
@@ -24,7 +38,7 @@ def _append_sites(sites, points, normals):
     if end > len(sites.points):
         for name in ("points", "normals"):
             old = getattr(sites, name)
-            new = np.empty((end,3))
+            new = np.empty((max(end,2*sites.count),3))
             new[:sites.count] = old[:sites.count]
             setattr(sites, name, new)
         sites.tree = None
@@ -36,9 +50,6 @@ def repair_lipid_gaps(packer):
     if not packer.lipid_tasks:
         return
     quotas = {(i, side): q for i, side, q in packer.tasks}
-    costs = {i: len(packer.display_meshes.get(g["template_key"], packer.templates[g["template_key"]])["triangles"])
-             for i, g in enumerate(packer.groups) if g["template_key"]}
-    triangle_room = MAX_PROTEIN_TRIANGLES - sum(packer.groups[i]["requested_count"]*cost for i,cost in costs.items())
     scores, before, added, empty_rounds = {}, {}, {}, {}
     for task, maximum in packer.lipid_tasks.items():
         i, side = task
@@ -52,12 +63,16 @@ def repair_lipid_gaps(packer):
 
     # An admissible probe carries one unit of penalty. Prefer placements that
     # remove the most such witnesses; never change radii to lower the score.
-    for sweep in range(24):
+    rounds = {task: max(24, (32*count+8191)//8192)
+              if packer.groups[task[0]]["template_key"] else 24
+              for task,count in packer.lipid_tasks.items()}
+    for sweep in range(max(rounds.values())):
+        active = False
         for task, maximum in packer.lipid_tasks.items():
             i, side = task
             g = packer.groups[i]
             mol = packer.templates.get(g["template_key"])
-            if empty_rounds[task] >= 3 or (mol and sweep >= 12):
+            if empty_rounds[task] >= 3 or sweep >= rounds[task]:
                 continue
             radius = mol["footprint_radius"] if mol else g["radius"]
             if task not in packer._bead_sites:
@@ -65,14 +80,15 @@ def repair_lipid_gaps(packer):
             sites, _ = packer._bead_sites[task]
             q = quotas.get(task,0)
             allowance = max(0,q-sites.count)
-            if packer.automatic_budget and not packer.render_limited:
+            if packer.automatic_budget:
                 extra = min(maximum-max(q,sites.count), MAX_RECIPE_PARTICLES-packer.count)
-                if i in costs:
-                    extra = min(extra, triangle_room//costs[i])
                 allowance += max(0,extra)
             if not allowance:
                 continue
             size = min(8192, 2*scores[task])
+            active = True
+            if mol:
+                size = min(8192, max(128, 2*maximum))
             p,n,s = _poses(packer, task, 1+sweep, size)
             if not mol and sites.count:
                 cp,cn = packer._contacts(sites.points[:sites.count], sites.normals[:sites.count],
@@ -83,7 +99,7 @@ def repair_lipid_gaps(packer):
             ok = _free(packer,i,p,n,s)
             p,n,s = p[ok],n[ok],s[ok]
             if len(p):
-                offsets, neighbors = (molecular_conflicts(mol,p,n,s) if mol else conflict_graph(p,2.001*radius))
+                offsets, neighbors = packer.pairs.graph(g,p,n,s)
                 # conflict_graph stores forward edges; account for both ends
                 # before reordering candidates by the number of uncovered probes.
                 owners = np.repeat(np.arange(len(p)),np.diff(offsets))
@@ -106,7 +122,6 @@ def repair_lipid_gaps(packer):
                 packer.count += extra
                 packer.area_target += extra
                 packer.limit = max(packer.limit,packer.count)
-                triangle_room -= extra*costs.get(i,0)
                 _append_sites(sites,p[chosen],n[chosen])
                 _append_sites(packer._sites[i],p[chosen],n[chosen])
                 g["positions"].extend(p[chosen].tolist())
@@ -118,6 +133,9 @@ def repair_lipid_gaps(packer):
             else:
                 empty_rounds[task] += 1
             yield
+
+        if not active:
+            break
 
     # Reuse an independent, fixed set of area probes for before/after scores;
     # none of these exact probe positions is used as a repair candidate.

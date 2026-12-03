@@ -43,9 +43,9 @@ def lipid_key(entry):
     return f"lipid:{source}:{identity}:{residue}:{axis}"
 
 
-def atom_mesh(coords, radii):
+def atom_mesh(coords, radii, detail=80):
     from chimerax.surface import sphere_geometry
-    v, n, t = sphere_geometry(80)
+    v, n, t = sphere_geometry(detail)
     vertices = (coords[:, None, :] + radii[:, None, None]*v).reshape((-1, 3))
     normals = np.tile(n, (len(coords), 1))
     triangles = (t[None, :, :] + len(v)*np.arange(len(coords))[:, None, None]).reshape((-1, 3))
@@ -62,6 +62,9 @@ def load_lipid(session, entry):
         path = fetch_file(session, f"https://files.rcsb.org/download/{pdb_id.upper()}.cif",
                           f"membrane lipid {pdb_id.upper()}", f"{pdb_id}.cif", "PDB")
     else:
+        from .ingredient_mesh import mesh_path, load_mesh
+        if mesh_path(entry["file_path"]):
+            return load_mesh(session, entry)
         path = str(Path(entry["file_path"]).expanduser().resolve())
         suffixes = Path(path).suffixes
         suffix = suffixes[-2] if len(suffixes) > 1 and suffixes[-1].lower() == ".gz" else Path(path).suffix
@@ -165,6 +168,8 @@ def atom_positions(template, positions, normals, spins):
 def molecular_conflicts(template, points, normals, spins):
     """Refine only broad-phase candidate pairs against the same atom spheres we show."""
     from .membrane_lattice import conflict_graph
+    if template.get("template_kind") == "ingredient-mesh":
+        return conflict_graph(points, 2.001*template["radius"])
     offsets, neighbors = conflict_graph(points, 2*template["radius"]*1.001)
     owners = np.repeat(np.arange(len(points)), np.diff(offsets))
     matrices = instance_matrices(points, normals, spins)

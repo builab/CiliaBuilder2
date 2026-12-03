@@ -464,7 +464,13 @@ def restore_packing(model, result):
             if protein is not None:
                 from .membrane_protein import instance_matrices
                 from .membrane_molecule import validate_template
-                surface.set_geometry(*validate_template(protein))
+                geometry = validate_template(protein)
+                if (protein.get("template_kind") == "lipid-molecule" and
+                        len(group["positions"])*len(geometry[2]) > MAX_PROTEIN_TRIANGLES):
+                    from .membrane_molecule import atom_mesh
+                    geometry = atom_mesh(np.asarray(protein["atom_coords"]),
+                                         np.asarray(protein["atom_radii"]), detail=20)
+                surface.set_geometry(*geometry)
                 surface.positions = Places(place_array=instance_matrices(group["positions"], group["normals"],
                                                                          group.get("spins")))
             else:
@@ -486,6 +492,10 @@ def restore_packing(model, result):
         elif previous.get("particle_only"):
             model.triangle_mask = np.asarray(mask, dtype=bool) if mask is not None else None
         model._cb_membrane_state[PACKING_KEY] = copy.deepcopy(result)
+        if model._cb_membrane_state.get("annular_packing"):
+            # New wall ingredients can protrude into the old volume filler.
+            from .annular_packing import clear_packing as clear_filler
+            clear_filler(model)
     except Exception:
         root.delete()
         raise

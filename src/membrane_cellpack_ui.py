@@ -14,7 +14,7 @@ from Qt.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDoubleSp
 
 from .membrane_cellpack import (MAX_FILL_PARTICLES, MAX_RECIPE_PARTICLES, PACKING_KEY, apply_result,
                                export_packing)
-from .membrane_protein import cached_z_template, fetch_protein
+from .membrane_protein import cached_z_template, fetch_protein, load_protein_file
 from .membrane_molecule import ingredient_source, load_lipid, molecular_lipid
 from .membrane_recipe import MAX_HEIGHT_OFFSET, RecipePacker, default_recipe, template_key, validate_recipe
 
@@ -211,11 +211,11 @@ class MembraneCellpackDialog(QDialog):
         row["pdb_id"].setPlaceholderText("e.g. 1AFO")
         row["source"] = QComboBox(self.table)
         for title, source in (("Bead", "bead"), ("PDB ID", "pdb"), ("Local file", "file")):
-            if kind == "lipid" or (kind == "protein" and source == "pdb") or (kind == "other" and source == "bead"):
+            if kind == "lipid" or (kind == "protein" and source != "bead") or (kind == "other" and source == "bead"):
                 row["source"].addItem(title, source)
         row["source"].setCurrentIndex(row["source"].findData(ingredient_source(entry)))
         row["file_path"] = QLineEdit(entry.get("file_path", ""), self.table)
-        row["file_path"].setPlaceholderText("Lipid structure file")
+        row["file_path"].setPlaceholderText(f"{kind.title()} structure file")
         row["file_path"].editingFinished.connect(lambda row=row: self._normalize_file_path(row))
         row["residue_name"] = QLineEdit(entry.get("residue_name", ""), self.table)
         row["residue_name"].setPlaceholderText("Residue (optional, e.g. DGA)")
@@ -250,7 +250,7 @@ class MembraneCellpackDialog(QDialog):
         remove = QPushButton("Remove", self.table)
         remove.setAutoDefault(False)
         remove.clicked.connect(lambda checked=False, row=row: self.remove_ingredient(row))
-        widgets = [row["enabled"], QLabel("Protein (PDB)" if kind == "protein" else "Lipid" if kind == "lipid" else "Other bead"),
+        widgets = [row["enabled"], QLabel("Protein" if kind == "protein" else "Lipid" if kind == "lipid" else "Other bead"),
                    row["label"], row["amount"], row["radius"], row["source"], source_panel,
                    pose_panel if kind == "protein" else None, remove]
         index = self.table.rowCount()
@@ -280,8 +280,12 @@ class MembraneCellpackDialog(QDialog):
             field.setModified(False)
 
     def _browse_lipid(self, row):
-        path, _ = QFileDialog.getOpenFileName(self, "Lipid structure", "",
-                      "Atomic structures (*.pdb *.ent *.cif *.mmcif *.mol2 *.sdf *.pdb.gz *.cif.gz *.mmcif.gz)")
+        formats = ["pdb", "ent", "cif", "mmcif", "stl", "glb"]
+        if row["kind"] == "lipid":
+            formats.extend(("mol2", "sdf"))
+        patterns = " ".join(f"*.{fmt}{suffix}" for fmt in formats for suffix in ("", ".gz"))
+        path, _ = QFileDialog.getOpenFileName(self, f"{row['kind'].title()} structure", "",
+                                              f"Structures and surface meshes ({patterns})")
         if path:
             row["file_path"].setText(str(Path(path).expanduser().resolve()))
 
@@ -301,6 +305,9 @@ class MembraneCellpackDialog(QDialog):
                 entry["height_offset"] = row["height_offset"].value()
             if row["kind"] == "protein" and row["flip_z"].isChecked():
                 entry["axis"] = "-"+row["source_axis"]
+            if row["kind"] == "protein" and row["source"].currentData() == "file":
+                self._normalize_file_path(row)
+                entry.update(source="file", file_path=row["file_path"].text().strip(), pdb_id="")
             if row["kind"] == "lipid" and row["source"].currentData() != "bead":
                 self._normalize_file_path(row)
                 entry.update(source=row["source"].currentData(), file_path=row["file_path"].text().strip(),
@@ -344,8 +351,9 @@ class MembraneCellpackDialog(QDialog):
                     self.cancel_button.setEnabled(False)
                     QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
                     templates[key] = (load_lipid(self.tool.session, entry) if molecular_lipid(entry) else
-                                      cached_z_template(templates, entry["pdb_id"], entry["axis"]) or
-                                      fetch_protein(self.tool.session, entry["pdb_id"], entry["axis"]))
+                                      cached_z_template(templates, entry["pdb_id"], entry["axis"], entry=entry) or
+                                      (load_protein_file(self.tool.session, entry) if ingredient_source(entry) == "file"
+                                       else fetch_protein(self.tool.session, entry["pdb_id"], entry["axis"])))
             if self.model not in self.tool.session.models.list():
                 raise ValueError("Target membrane was closed. Packing cancelled.")
             limit = None if self.automatic_count.isChecked() else self.count.value()
@@ -388,7 +396,7 @@ class MembraneCellpackDialog(QDialog):
                     message += (f" SPARSE PREVIEW: manual cap reduced the {result['area_target_count']:,}-particle "
                                 "area target. Enable Automatic dense-fill budget to fill the membrane.")
                 if result["protein_render_limit_reached"]:
-                    message += " Molecular rendering safety limit reduced the molecule count."
+                    message += " Protein rendering safety limit reduced the protein count."
                 if result.get("protein_display_meshes"):
                     message += " Reduced protein drawing detail to fit the rendering budget; packing uses full-size source meshes."
                 if result["placed_count"] < result["requested_count"]:
@@ -405,7 +413,8 @@ class MembraneCellpackDialog(QDialog):
                     if g["role"] == "protein":
                         t = result["templates"][g["template_key"]]
                         percent = 100 * count * math.pi * t["footprint_radius"]**2 / result["outer_area"]
-                        detail += f" ({t['pdb_id']}: {percent:.1f}% of membrane, target {g['percentage']:g}%)"
+                        name = t.get("pdb_id") or Path(t["file_path"]).name
+                        detail += f" ({name}: {percent:.1f}% of membrane, target {g['percentage']:g}%)"
                     details.append(detail)
                 message += " " + "; ".join(details)
                 self.status.setText(message)

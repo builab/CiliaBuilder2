@@ -15,16 +15,22 @@ from .membrane_protein import instance_matrices
 BLOCK_SIZE = 4096
 
 
-def _write_ply(archive, name, vertices, normals, triangles):
+def _write_ply(archive, name, vertices, normals, triangles, colors=None):
     # The Explorer's generic loader reads PLY as text, not binary PLY.
     with archive.open(name, "w") as raw, io.TextIOWrapper(raw, encoding="ascii", newline="\n") as stream:
         stream.write("ply\nformat ascii 1.0\n")
         stream.write(f"element vertex {len(vertices)}\n")
         for field in ("x", "y", "z", "nx", "ny", "nz"):
             stream.write(f"property float {field}\n")
+        if colors is not None:
+            for field in ("red", "green", "blue"):
+                stream.write(f"property uchar {field}\n")
         stream.write(f"element face {len(triangles)}\n")
         stream.write("property list uchar int vertex_indices\nend_header\n")
-        np.savetxt(stream, np.column_stack((vertices, normals)), fmt="%.9g")
+        if colors is None:
+            np.savetxt(stream, np.column_stack((vertices, normals)), fmt="%.9g")
+        else:
+            np.savetxt(stream, np.column_stack((vertices, normals, colors[:, :3])), fmt=["%.9g"]*6 + ["%d"]*3)
         np.savetxt(stream, np.column_stack((np.full(len(triangles), 3), triangles)), fmt="%d")
 
 

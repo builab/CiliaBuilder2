@@ -147,6 +147,21 @@ class LipidTests(unittest.TestCase):
         brute = (np.linalg.norm(test[:, None]-atoms[0], axis=2) >= 2+radii+.001*np.minimum(2, radii)).all(1)
         np.testing.assert_array_equal(spheres.clear(test, 2), brute)
 
+    def test_automatic_density_independent_of_display_budget_and_device(self):
+        import os
+        with patch.dict(os.environ, CILIABUILDER_PACKING_DEVICE="cpu"):
+            reference = self.pack(limit=None)
+        with patch.dict(os.environ, CILIABUILDER_PACKING_DEVICE="auto"), \
+                patch("src.membrane_recipe.MAX_PROTEIN_TRIANGLES", 1), \
+                patch("src.membrane_cellpack.MAX_PROTEIN_TRIANGLES", 1):
+            result = self.pack(limit=None)
+            self.assertFalse(result["protein_render_limit_reached"])
+            self.assertEqual(result["groups"], reference["groups"])
+            self.assertGreater(sum(s["added"] for s in result["lipid_gap_scores"]), 0)
+            surface = restore_packing(self.model, result).child_models()[0]
+            self.assertEqual(len(surface.positions), result["placed_count"])
+            self.assertLess(len(surface.triangles), len(self.template["triangles"]))
+
     def test_molecule_packing_no_atom_overlap_and_not_enclosing_beads(self):
         result = self.pack(limit=180)
         self.assertEqual(result["algorithm_version"], 7)

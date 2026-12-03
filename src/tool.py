@@ -662,6 +662,10 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         from .membrane_cellpack_ui import show_membrane_cellpack
         cellpack_mem_btn.clicked.connect(lambda: show_membrane_cellpack(self))
         mem_btn_lay.addWidget(cellpack_mem_btn)
+        filler_btn = QPushButton("cellPACK-style annular filler...", mem_btn_row)
+        from .annular_packing_ui import show_annular_packing
+        filler_btn.clicked.connect(lambda: show_annular_packing(self))
+        mem_btn_lay.addWidget(filler_btn)
         mem_tab_layout.addWidget(mem_btn_row)
         mem_tab_layout.addStretch(1)
         panels.addTab(scroll_page(mem_tab), "Membrane")
@@ -800,6 +804,12 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
         load_session_btn = QPushButton("Load session JSON", btn_row)
         load_session_btn.clicked.connect(self._load_session_json)
         btn_lay.addWidget(load_session_btn)
+
+        from .assembly_export import choose_export
+        assembly_btn = QPushButton("Export assembly (Mol* / GLB)...", btn_row)
+        assembly_btn.setToolTip("Export displayed membranes, particles and attachments; omit archived sources.")
+        assembly_btn.clicked.connect(lambda: choose_export(self))
+        btn_lay.addWidget(assembly_btn)
 
         load_star_btn = QPushButton("Load STAR file", btn_row)
         load_star_btn.clicked.connect(self._load_star_file)
@@ -6884,6 +6894,13 @@ class CiliaBuilder2Tool(HistoryMixin, ToolInstance):
                     except (ValueError, TypeError, KeyError) as error:
                         clear_packing(created)
                         self.session.logger.warning(f"Restored membrane without invalid cellPACK preview: {error}")
+                if state.get("annular_packing"):
+                    from .annular_packing import clear_packing as clear_filler, restore_packing as restore_filler
+                    try:
+                        restore_filler(created, state["annular_packing"])
+                    except (ValueError, TypeError, KeyError) as error:
+                        clear_filler(created)
+                        self.session.logger.warning(f"Restored membrane without invalid annular filler: {error}")
                 self._apply_model_color_state(created, item.get("color_state", []))
                 restore_model_clipping(created, item.get("clipping_state"))
                 created.display = bool(item.get("display", True))

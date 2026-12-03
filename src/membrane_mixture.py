@@ -16,11 +16,11 @@ def _support_vertices(template):
         return vertices
 
 
-def _conflicts(pa, ra, hull_a, pb, rb, hull_b, pairs, gap):
+def _conflicts(pa, ra, hull_a, pb, rb, hull_b, pairs, gap, contacts):
     # Disjoint projections on even one axis prove separation of the full
     # meshes. A failed separation test is treated conservatively as a clash.
     clash = np.ones(len(pairs), bool)
-    chunk = max(1, min(512, 262144 // max(len(hull_a), len(hull_b))))
+    chunk = 8192
     for lo in range(0, len(pairs), chunk):
         a, b = pairs[lo:lo+chunk].T
         delta = pb[b] - pa[a]
@@ -29,9 +29,7 @@ def _conflicts(pa, ra, hull_a, pb, rb, hull_b, pairs, gap):
         for attempt in range(2):
             da = np.einsum("ni,nij->nj", axis, ra[a])
             db = np.einsum("ni,nij->nj", -axis, rb[b])
-            high = np.einsum("ij,kj->ik", da, hull_a).max(axis=1)
-            low = np.einsum("ij,kj->ik", db, hull_b).max(axis=1)
-            separated = np.sum(delta*axis, axis=1) > high + low + gap
+            separated = contacts.separated(hull_a,hull_b,da,db,np.sum(delta*axis,axis=1),gap)
             clash[lo:lo+len(a)] &= ~separated
             if attempt == 0:
                 # A tall protein can separate tangentially even when its tips
@@ -52,6 +50,7 @@ def pack_proteins(packer, tasks):
         key = group["template_key"]
         if key not in hulls:
             hulls[key] = _support_vertices(packer.templates[key])
+            packer.pairs.register_hull(hulls[key])
         states[i] = dict(q=quota, radius=group["radius"], hull=hulls[key],
                          footprint=packer.templates[key]["footprint_radius"],
                          rotations=np.empty((quota, 3, 3)), tree=None, stale=0)
@@ -84,7 +83,7 @@ def pack_proteins(packer, tasks):
             rotations[:, :, 0] = co*base[:, :, 0] + si*base[:, :, 1]
             rotations[:, :, 1] = -si*base[:, :, 0] + co*base[:, :, 1]
             packer.candidate_count += size
-            valid = np.ones(size, bool)
+            valid = packer.obstacles.clear(points, state["radius"])
             for j, other in states.items():
                 tree = other["tree"]
                 if tree is None or not valid.any():
@@ -102,12 +101,12 @@ def pack_proteins(packer, tasks):
                 lists = tree.query_ball_point(points[idx], reach)
                 pairs = np.column_stack((np.repeat(idx, [len(x) for x in lists]), np.concatenate(lists)))
                 clashes = _conflicts(points, rotations, state["hull"], packer._sites[j].points,
-                                     other["rotations"], other["hull"], pairs, gap)
+                                     other["rotations"], other["hull"], pairs, gap, packer.pairs)
                 valid[clashes[:, 0]] = False
             idx = np.flatnonzero(valid)
             pairs = cKDTree(points[idx]).query_pairs(2.001*state["radius"], output_type="ndarray")
             clashes = _conflicts(points, rotations, state["hull"], points, rotations,
-                                 state["hull"], idx[pairs], .001*state["radius"])
+                                 state["hull"], idx[pairs], .001*state["radius"], packer.pairs)
             later = {}
             for a, b in clashes:
                 later.setdefault(a, []).append(b)

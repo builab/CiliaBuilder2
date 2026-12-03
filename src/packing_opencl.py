@@ -96,7 +96,7 @@ class OpenCL:
     def prepare(self, nodes, vertices):
         buffers = [self.create("Buffer", "MemObject", self.ctx, 4|32, a.nbytes, a.ctypes.data)
                    for a in (nodes, vertices)]  # CL_MEM_READ_ONLY | COPY_HOST_PTR
-        self.pin = self.create("Buffer", "MemObject", self.ctx, 4, self.batch*16, None)
+        self.pin = self.create("Buffer", "MemObject", self.ctx, 4, self.batch*getattr(self, "query_bytes", 16), None)
         self.pout = self.create("Buffer", "MemObject", self.ctx, 2, self.batch*4, None)
         for i, buf in enumerate(buffers+[self.pin,self.pout]):
             _check(self.SetKernelArg(self.kernel, i, C.sizeof(P), C.byref(P(buf))))

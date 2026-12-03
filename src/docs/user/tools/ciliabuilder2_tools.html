@@ -124,7 +124,8 @@
     on the chosen membrane. The window has a short linked cellPACK acknowledgment
     instead of explanatory paragraphs. The ingredient
     table lets you enable, add, rename or remove lipid beads, proteins and other
-    beads. Each protein has its own <b>PDB ID</b> (for example 1AFO); local +Z
+    beads. Each protein has its own <b>PDB ID</b> (for example 1AFO) or <b>Local file</b>
+    (PDB/mmCIF, STL or GLB); local +Z
     points outward by default and can be reversed with <b>Flip Z</b>. Lipids have a <b>Source</b> choice: <b>Bead</b>, <b>PDB ID</b> or
     <b>Local file</b>. Enter an ID or use <b>Browse...</b> for a PDB, mmCIF, MOL2
     or SDF file (compressed PDB/CIF also supported). Molecular lipids use the
@@ -199,11 +200,17 @@
     lipid atoms are also checked against the full-resolution protein mesh. Outward
     axes and head/tail embedding are manual assumptions, not inferred biology.
     Up to 500 atoms and 200-Angstrom source extent per lipid are supported.
-    The ten-million instanced-triangle budget first reduces shared protein drawing
+    Automatic molecular packing retries randomized orientations across the
+    requested leaflets, using projected atom footprints to search beyond the
+    initial disk estimate. Repack to update a saved layout. Large lipid previews
+    reduce sphere detail instead of dropping copies; collision radii are unchanged.
+    The ten-million instanced-triangle protein budget first reduces shared protein drawing
     detail, not the area target or the size used for packing. Counts can still
     be reduced when minimum detail is too costly, a manual preview cap is active,
     or collisions prevent placement. The summary reports actual/target coverage per PDB.
-    <b>Pack membrane</b> batches lipid/bead-to-protein collision checks on Metal
+    <b>Pack membrane</b> defaults to GPU pair checks even without protein meshes.
+    Sampling, neighbor search and ordered acceptance still use the CPU.
+    It batches lipid, bead and protein contacts on Metal
     (Apple silicon) or a compatible OpenCL GPU. Integrated OpenCL GPUs test distances;
     discrete GPUs and Metal also test whether a site is inside a protein. Uncertain
     contacts and unavailable/failed devices use the CPU. The dialog shows only
@@ -361,6 +368,52 @@
     <a href="../cmd/ciliabuilder2_cmd.html">CiliaBuilder2 commands</a> for their usage.
   </p>
 
+  <h3>Export the assembly and pack local models</h3>
+  <p><b>Save/Load &gt; Export assembly (Mol* / GLB)...</b> writes a self-contained
+    .molx or .glb with all displayed managed triangle geometry, including membrane
+    particles, annular fillers and placed attachments at their scene positions.
+    Hidden originals, the masked membrane guide and unrelated models are omitted.
+    Show the desired outputs and use contour surfaces for maps. This exports meshes,
+    not atom records, raw density, clipping planes or textures.</p>
+  <p>For both proteins and lipids, choose <b>Local file &gt; Browse...</b>.
+    Both accept PDB/mmCIF, STL and GLB; lipids also accept MOL2/SDF. A mesh file is
+    one ingredient, including its nested parts, in Angstroms. No residue selection
+    is needed for STL/GLB. On packing, conservative 3-D bounds exclude full
+    attachment copies (including hidden ones) and particles on other membranes.
+    This may leave extra clearance. Repack after manually moving models.</p>
+
+  <h3>Annular filler between outer filaments and membrane</h3>
+  <p><b>Build &gt; Membrane &gt; cellPACK-style annular filler...</b> is a separate
+    volume workflow. Select the target membrane and outer-filament STAR, then set
+    <b>Filament radius (A)</b>, the half-width around a STAR line. The displayed
+    exclusion radius encloses the outermost line plus that half-width and any
+    existing attachment drawing bounds. It excludes the entire central bundle,
+    not just the individual filament lines. Hidden attachments count; STAR
+    glyphs and unrelated models do not.</p>
+  <p>Add bead/PDB rows or use <b>Add local protein...</b> with target counts. A zero count skips an ingredient.
+    PDB geometry is fetched once and instanced at its original size with random
+    3-D orientations. <b>Fill annular space</b> places larger ingredients first,
+    then smaller fillers; the result reports achieved/requested counts, not
+    guaranteed density. Cancel leaves the previous fill intact. The first PDB
+    fetch/surface preparation is synchronous. The shell is not automatically
+    hidden; use transparency or clipping to see its interior.</p>
+  <p>The real inner membrane mesh bounds the fill, including its dome. Open ends
+    are computationally capped. The inner exclusion is a conservative coaxial
+    cylinder; protein and existing surface-particle collision proxies are enclosing
+    spheres. This may leave extra gaps. It is independent cellPACK-inspired
+    geometric packing, not upstream cellPACK, optimal packing or a physical model.
+    Limits are 20 ingredients, 100,000 requested particles and 10 million requested
+    protein-instance triangles. No size rescaling is performed.</p>
+  <p>Session JSON and Undo/Redo preserve meshes and placements offline.
+    <b>Export filler for Mol*...</b> writes all filler copies to a native
+    <b>.molx</b> for <a href="https://molstar.org/viewer/">Mol* Viewer</a>.
+    It excludes the membrane guide and the rest of the scene. Pack the membrane
+    surface first, then the annular filler: changing membrane geometry or replacing
+    surface packing clears stale filler. Repack after editing/moving filaments.</p>
+  <p>Test with <code>runscript /path/to/CiliaBuilder2/example/annular_packing_demo.py beads</code>,
+    replacing <code>beads</code> with <code>protein</code> or <code>mixed</code> for
+    the other examples. These use geometric filament proxies and PDB 1UBQ as
+    test fixtures, not a biological cilia recipe.</p>
   <hr>
   <address>CiliaBuilder2 by BuiLab@McGill, Oct 2026</address>
 </body>

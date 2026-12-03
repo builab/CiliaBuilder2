@@ -3,7 +3,7 @@
 import numpy as np
 
 
-def reduced_mesh(template, target):
+def reduced_mesh(template, target, displacement=None):
     """Cluster nearby vertices, retaining winding and averaged surface normals."""
     v, n, t = (np.asarray(template[k]) for k in ("vertices", "normals", "triangles"))
     if len(t) <= target:
@@ -22,6 +22,10 @@ def reduced_mesh(template, target):
         if 4 <= len(faces) <= target:
             count = np.bincount(ids)
             vertices = np.column_stack([np.bincount(ids, x) for x in v.T]) / count[:, None]
+            if displacement is not None:
+                # Every reduced triangle comes from an original face. Its points
+                # move at most the largest displacement of a clustered vertex.
+                displacement.append(float(np.linalg.norm(vertices[ids]-v, axis=1).max()))
             normals = np.column_stack([np.bincount(ids, x) for x in n.T])
             normals /= np.maximum(np.linalg.norm(normals, axis=1)[:, None], 1e-20)
             return dict(vertices=vertices.tolist(), normals=normals.tolist(), triangles=faces.tolist())
@@ -31,22 +35,23 @@ def reduced_mesh(template, target):
     return None
 
 
-def budget_meshes(groups, templates, quotas, budget):
-    fixed, protein = 0, {}
+def budget_meshes(groups, templates, quotas, budget, padding=None):
+    protein = {}
     for i, _, q in quotas:
         key = groups[i]["template_key"]
         if groups[i]["role"] == "protein":
             protein[key] = protein.get(key, 0) + q
-        elif key:
-            fixed += q * len(templates[key]["triangles"])
     full = sum(q * len(templates[k]["triangles"]) for k, q in protein.items())
     meshes = {}
-    if full and fixed + full > budget:
-        share = max(0, budget - fixed) / full
+    if full and full > budget:
+        share = budget / full
         for k, q in protein.items():
             if q:
-                mesh = reduced_mesh(templates[k], max(128, int(share * len(templates[k]["triangles"]))))
+                moved = []
+                mesh = reduced_mesh(templates[k], max(128, int(share * len(templates[k]["triangles"]))), moved)
                 if mesh is not None:
                     meshes[k] = mesh
-    total = fixed + sum(q * len(meshes.get(k, templates[k])["triangles"]) for k, q in protein.items())
+                    if padding is not None:
+                        padding[k] = moved[0]
+    total = sum(q * len(meshes.get(k, templates[k])["triangles"]) for k, q in protein.items())
     return meshes, total
